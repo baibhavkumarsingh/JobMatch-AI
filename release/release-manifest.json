@@ -1,0 +1,82 @@
+{
+  "productName": "JobMatch AI",
+  "releaseVersion": "0.9.0",
+  "versionName": "0.9.0-rc.1",
+  "manifestVersion": 3,
+  "minimumSupportedBrowserVersion": "114",
+  "buildDateUtc": "2026-12-17T16:19:36Z",
+  "reproducibility": {
+    "zipTimestampsFixedUtc": "2026-12-17T00:00:00Z",
+    "entryOrdering": "sorted-posix",
+    "commands": [
+      "npm.cmd run build",
+      "npm.cmd run build:edge",
+      "python scripts/package-release.py",
+      "node scripts/verify-release.mjs"
+    ]
+  },
+  "packages": {
+    "chrome": {
+      "productName": "JobMatch AI",
+      "releaseVersion": "0.9.0",
+      "versionName": "0.9.0-rc.1",
+      "manifestVersion": 3,
+      "minimumBrowserVersion": "114",
+      "fileCount": 14,
+      "files": [
+        "assets/pdf.worker-BgryrOlp.mjs",
+        "assets/sidepanel-C0CcmCoT.css",
+        "background.js",
+        "chunks/file-validator-D1neWoOl.js",
+        "chunks/offscreen-Nm3C1UJL.js",
+        "chunks/sidepanel-joVdyhS_.js",
+        "content-scripts/content.js",
+        "icons/icon-128.png",
+        "icons/icon-16.png",
+        "icons/icon-32.png",
+        "icons/icon-48.png",
+        "manifest.json",
+        "offscreen.html",
+        "sidepanel.html"
+      ],
+      "packageFilename": "release/chrome/jobmatch-ai-chrome.zip",
+      "packageSizeBytes": 910831,
+      "sha256": "1afa3e022f67a466c05d339bdb03d87f3718c0dfb7be802ad3f31d0b956eea1a",
+      "targetBrowser": "Google Chrome (MV3)",
+      "buildCommand": "npm.cmd run build",
+      "buildVerificationStatus": "VERIFIED_EXTRACTED_PACKAGE",
+      "verifiedAtUtc": "2026-12-17T16:19:59.179Z"
+    },
+    "edge": {
+      "productName": "JobMatch AI",
+      "releaseVersion": "0.9.0",
+      "versionName": "0.9.0-rc.1",
+      "manifestVersion": 3,
+      "minimumBrowserVersion": "114",
+      "fileCount": 14,
+      "files": [
+        "assets/pdf.worker-BgryrOlp.mjs",
+        "assets/sidepanel-C0CcmCoT.css",
+        "background.js",
+        "chunks/file-validator-D1neWoOl.js",
+        "chunks/offscreen-Nm3C1UJL.js",
+        "chunks/sidepanel-joVdyhS_.js",
+        "content-scripts/content.js",
+        "icons/icon-128.png",
+        "icons/icon-16.png",
+        "icons/icon-32.png",
+        "icons/icon-48.png",
+        "manifest.json",
+        "offscreen.html",
+        "sidepanel.html"
+      ],
+      "packageFilename": "release/edge/jobmatch-ai-edge.zip",
+      "packageSizeBytes": 910836,
+      "sha256": "8952d606055dc05ea0a9f0a983d2d7e65fcc63adb90e35bb56715fb80cd6d221",
+      "targetBrowser": "Microsoft Edge (MV3)",
+      "buildCommand": "npm.cmd run build:edge",
+      "buildVerificationStatus": "VERIFIED_EXTRACTED_PACKAGE",
+      "verifiedAtUtc": "2026-12-17T16:19:59.179Z"
+    }
+  }
+}

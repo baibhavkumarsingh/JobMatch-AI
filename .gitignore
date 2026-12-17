@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# WXT build & generated artifacts
+.wxt/
+.output/
+
+# Test & debug artifacts
+coverage/
+test-results/
+playwright-report/
+.test-profile-chrome/
+.test-profile-edge/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Environment files
+.env
+.env.*
+
+# Distributable browser extension ZIP packages (retained locally for GitHub Releases)
+release/chrome/*.zip
+release/edge/*.zip

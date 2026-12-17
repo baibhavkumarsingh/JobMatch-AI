@@ -1,0 +1,41 @@
+{
+  "name": "jobmatch-ai",
+  "version": "0.9.0",
+  "private": true,
+  "description": "Local-first, privacy-preserving career portal scanner and resume matcher for Chrome and Edge.",
+  "type": "module",
+  "scripts": {
+    "postinstall": "wxt prepare",
+    "dev": "wxt",
+    "dev:edge": "wxt -b edge",
+    "build": "wxt build",
+    "build:edge": "wxt build -b edge",
+    "zip": "wxt zip",
+    "zip:edge": "wxt zip -b edge",
+    "verify:release": "node scripts/verify-release.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node tests/e2e/verify-extension.mjs"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@wxt-dev/module-react": "^1.2.2",
+    "fake-indexeddb": "^6.2.9",
+    "happy-dom": "^17.4.4",
+    "playwright-core": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.12",
+    "wxt": "^0.21.5"
+  }
+}
