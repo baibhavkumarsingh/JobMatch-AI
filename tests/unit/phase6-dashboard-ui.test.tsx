@@ -140,18 +140,29 @@ describe('Phase 6 Main Dashboard, Ranked Results, Bookmarks, Applications & Comp
     expect(screen.getByTestId('kpi-not-eligible')).toHaveTextContent('1');
     expect(screen.getByTestId('kpi-saved-jobs')).toHaveTextContent('0');
 
+    // Navigate to Find Jobs to interact with job cards
+    fireEvent.click(screen.getByRole('button', { name: /Find Jobs \(2\)/ }));
+
     // Saving a bookmark increments Saved Jobs WITHOUT creating a submitted application!
     const juniorCard = screen.getByTestId(`job-card-${jobJunior.id}`);
     fireEvent.click(within(juniorCard).getByRole('button', { name: 'Save Job' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('kpi-saved-jobs')).toHaveTextContent('1');
-      expect(screen.getByTestId(`saved-job-${jobJunior.id}`)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Saved Jobs \(1\)/ })).toBeInTheDocument();
     });
-    expect(screen.getByTestId('kpi-submitted-apps')).toHaveTextContent('0');
 
-    // Start Application Tracking independently -> transition to 'applied'
-    fireEvent.click(within(juniorCard).getByRole('button', { name: 'Track Application' }));
+    // Verify Saved Jobs section displays the bookmark while Applications stays 0
+    fireEvent.click(screen.getByRole('button', { name: /Saved Jobs \(1\)/ }));
+    expect(screen.getByTestId(`saved-job-${jobJunior.id}`)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Applications \(0\)/ })).toBeInTheDocument();
+
+    // Start Application Tracking from Find Jobs -> transitions to Applications section -> update status to 'applied'
+    fireEvent.click(screen.getByRole('button', { name: /Find Jobs \(2\)/ }));
+    fireEvent.click(
+      within(screen.getByTestId(`job-card-${jobJunior.id}`)).getByRole('button', {
+        name: 'Track Application',
+      }),
+    );
     await waitFor(() => {
       expect(screen.getByTestId(`application-card-${jobJunior.id}`)).toBeInTheDocument();
     });
@@ -160,16 +171,23 @@ describe('Phase 6 Main Dashboard, Ranked Results, Bookmarks, Applications & Comp
       target: { value: 'applied' },
     });
 
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     await waitFor(() => {
       expect(screen.getByTestId('kpi-in-progress')).toHaveTextContent('1');
       expect(screen.getByTestId('kpi-submitted-apps')).toHaveTextContent('1');
     });
 
-    // Compare 2 jobs
-    fireEvent.click(within(juniorCard).getByRole('button', { name: 'Compare' }));
+    // Compare 2 jobs from Find Jobs -> open Compare Jobs section
+    fireEvent.click(screen.getByRole('button', { name: /Find Jobs \(2\)/ }));
+    fireEvent.click(
+      within(screen.getByTestId(`job-card-${jobJunior.id}`)).getByRole('button', {
+        name: 'Compare',
+      }),
+    );
     const seniorCard = screen.getByTestId(`job-card-${jobSenior.id}`);
     fireEvent.click(within(seniorCard).getByRole('button', { name: 'Compare' }));
 
+    fireEvent.click(screen.getByRole('button', { name: /Compare Jobs \(2\)/ }));
     await waitFor(() => {
       expect(screen.getByTestId('comparison-table-wrap')).toBeInTheDocument();
     });
@@ -179,7 +197,8 @@ describe('Phase 6 Main Dashboard, Ranked Results, Bookmarks, Applications & Comp
       ).length,
     ).toBeGreaterThanOrEqual(2);
 
-    // Filter Results by Country = Germany
+    // Filter Results by Country = Germany on Find Jobs
+    fireEvent.click(screen.getByRole('button', { name: /Find Jobs \(2\)/ }));
     const resultsRegion = screen.getByRole('region', { name: 'Ranked Job Results' });
     fireEvent.change(within(resultsRegion).getByLabelText('Country'), {
       target: { value: 'Germany' },

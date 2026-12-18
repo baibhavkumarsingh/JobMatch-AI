@@ -83,7 +83,7 @@ describe('CareerScannerSection UI', () => {
 
     await waitFor(() => {
       expect(reqPermSpy).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId('scan-state')).toHaveTextContent('completed');
+      expect(screen.getByTestId('scan-state')).toHaveTextContent('Completed with results');
     });
 
     expect(screen.getByTestId('jobs-discovered')).toHaveTextContent('14');
@@ -208,7 +208,7 @@ describe('CareerScannerSection UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start Scan' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('scan-state')).toHaveTextContent('incomplete');
+      expect(screen.getByTestId('scan-state')).toHaveTextContent('Incomplete');
     });
 
     expect(screen.getByTestId('listing-urls-discovered')).toHaveTextContent('5');

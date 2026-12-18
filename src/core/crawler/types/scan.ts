@@ -1,5 +1,5 @@
 import type { AtsDetectionResult } from './adapter';
-import type { DiscoveryMethod } from './generic';
+import type { DiscoveryMethod, DomDiscoveryDiagnostics } from './generic';
 
 export type ScanState =
   | 'idle'
@@ -33,6 +33,72 @@ export const DEFAULT_SCAN_FILTERS: ScanFilters = {
 
 export type ScanCompletenessStatus = 'complete' | 'partial' | 'blocked' | 'none';
 
+export type ScanCompletionOutcome =
+  | 'completed_with_results'
+  | 'completed_zero_results'
+  | 'incomplete'
+  | 'blocked'
+  | 'unsupported'
+  | 'error'
+  | 'cancelled';
+
+export interface FailedRequestSample {
+  url: string;
+  status: number | null;
+  errorMessage: string;
+  retryCount: number;
+  timestamp: string;
+}
+
+export type CrawlTaskKind = 'discovery' | 'detail';
+
+export type CrawlTaskStatus =
+  | 'pending'
+  | 'leased'
+  | 'completed'
+  | 'failed_permanent'
+  | 'rejected'
+  | 'skipped_blocked';
+
+export type CrawlSourceChannel = 'ats_api' | 'sitemap' | 'json_ld' | 'dom_listing';
+
+export interface CrawlTaskRecord {
+  taskId: string;
+  scanId: string;
+  kind: CrawlTaskKind;
+  status: CrawlTaskStatus;
+  sourceChannels: CrawlSourceChannel[];
+  targetUrl: string;
+  canonicalUrl: string;
+  jobId: string | null;
+  pageIndex: number | null;
+  cursorPayload: Record<string, unknown> | null;
+  attemptCount: number;
+  maxAttempts: number;
+  nextAttemptAt: number;
+  leaseOwner: string | null;
+  leaseEpoch: number;
+  leaseExpiresAt: number | null;
+  lastHttpStatus: number | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface CrawlRejectionRecord {
+  id: string;
+  scanId: string;
+  sanitizedUrl: string;
+  canonicalUrl: string;
+  sourceChannel: CrawlSourceChannel;
+  stage: 'dom_discovery' | 'sitemap' | 'post_detail';
+  classification: string;
+  reason: string;
+  rejectedAt: string;
+}
+
+export type InventoryCompletionStatus = 'complete' | 'incomplete' | 'blocked' | 'failed';
+export type DetailCompletionStatus = 'complete' | 'partial' | 'none';
+
 export interface ScanCursorState {
   nextOffset: number;
   pageIndex: number;
@@ -59,13 +125,28 @@ export interface ScanSessionRecord {
   robotsStatus: 'allowed' | 'disallowed' | 'unavailable' | 'not_checked';
   stopReason: string | null;
   completenessStatus: ScanCompletenessStatus;
+  completionOutcome?: ScanCompletionOutcome;
+  diagnosticSummary?: string | null;
   cursorState: ScanCursorState;
   discoveryMethod?: DiscoveryMethod;
   listingUrlsDiscovered?: number;
   descriptionsExtracted?: number;
+  listingSummariesExtracted?: number;
   incompleteDescriptions?: number;
   pagesOrSitemapsInspected?: number;
   paginationProgress?: string | null;
   matchedJobsCount?: number;
   lastActivityAt?: string;
+  domDiagnostics?: DomDiscoveryDiagnostics | null;
+  failedRequestSamples?: FailedRequestSample[];
+  originTabId?: number | null;
+  inventoryStatus?: InventoryCompletionStatus;
+  detailStatus?: DetailCompletionStatus;
+  pendingDiscoveryCount?: number;
+  leasedDiscoveryCount?: number;
+  pendingDetailCount?: number;
+  leasedDetailCount?: number;
+  remainingQueueCount?: number;
+  rejectionCounters?: Record<string, Record<string, number>>;
+  lastCheckpointAt?: string | null;
 }

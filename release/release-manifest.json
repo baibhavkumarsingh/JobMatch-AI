@@ -45,7 +45,7 @@
       "targetBrowser": "Google Chrome (MV3)",
       "buildCommand": "npm.cmd run build",
       "buildVerificationStatus": "VERIFIED_EXTRACTED_PACKAGE",
-      "verifiedAtUtc": "2026-12-17T16:19:59.179Z"
+      "verifiedAtUtc": "2026-12-18T04:41:12.213Z"
     },
     "edge": {
       "productName": "JobMatch AI",
@@ -76,7 +76,7 @@
       "targetBrowser": "Microsoft Edge (MV3)",
       "buildCommand": "npm.cmd run build:edge",
       "buildVerificationStatus": "VERIFIED_EXTRACTED_PACKAGE",
-      "verifiedAtUtc": "2026-12-17T16:19:59.179Z"
+      "verifiedAtUtc": "2026-12-18T04:41:12.213Z"
     }
   }
 }

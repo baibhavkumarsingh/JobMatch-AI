@@ -91,7 +91,7 @@ describe('Phase 6.1 Dexie v5 -> v6 Migration, 8-Status Lifecycle, Saved Integrit
     await v6Db.open();
 
     expect(v6Db.verno).toBe(DATABASE_VERSION);
-    expect(DATABASE_VERSION).toBe(7);
+    expect(DATABASE_VERSION).toBe(8);
     expect((await readSystemMetadata('schema_v6_migrated_at', v6Db))?.value).toBeTruthy();
     expect((await readSystemMetadata('schema_v7_migrated_at', v6Db))?.value).toBeTruthy();
 

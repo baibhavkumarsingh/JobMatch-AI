@@ -1,5 +1,5 @@
 export const DATABASE_NAME = 'jobmatch-ai-local-db';
-export const DATABASE_VERSION = 7;
+export const DATABASE_VERSION = 8;
 export const PROFILE_SCHEMA_VERSION = 1;
 
 export interface SystemMetadataRecord {
@@ -66,4 +66,15 @@ export const SCHEMA_V7_STORES = {
   ...SCHEMA_V6_STORES,
   candidatePreferences: '&id, updatedAt',
   jobEvaluations: '&jobId, scanId, canonicalUrl, profileRevision, preferencesRevision, stale, evaluatedAt',
+} as const;
+
+/**
+ * Phase 10.6 schema store definitions.
+ * Preserves all Phase 1–7 stores and adds `crawlQueue` + `rejectionRecords`
+ * for MV3 persistent queue recovery, lease fencing, and bounded rejection diagnostics.
+ */
+export const SCHEMA_V8_STORES = {
+  ...SCHEMA_V7_STORES,
+  crawlQueue: '&taskId, &[scanId+kind+canonicalUrl], [scanId+status+nextAttemptAt], leaseExpiresAt',
+  rejectionRecords: '&id, scanId, rejectedAt',
 } as const;

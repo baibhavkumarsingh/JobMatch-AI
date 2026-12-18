@@ -224,7 +224,7 @@ describe('Phase 6.1 Dedicated Views: Applications, Scan History, Detail View, Co
       expect(within(historySection).queryByTestId('scan-history-item-scan-completed')).toBeNull();
     });
     // KPI Total Jobs (1) and Saved Jobs (1) remain completely intact!
-    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     await waitFor(() => {
       expect(screen.getByTestId('kpi-total-jobs')).toHaveTextContent('1');
       expect(screen.getByTestId('kpi-saved-jobs')).toHaveTextContent('1');
@@ -264,6 +264,7 @@ describe('Phase 6.1 Dedicated Views: Applications, Scan History, Detail View, Co
     await waitFor(() => {
       expect(screen.getByTestId('kpi-total-jobs')).toHaveTextContent('5');
     });
+    fireEvent.click(screen.getByRole('button', { name: /Find Jobs \(5\)/ }));
 
     // Open Detailed Job View from Job 1
     fireEvent.click(

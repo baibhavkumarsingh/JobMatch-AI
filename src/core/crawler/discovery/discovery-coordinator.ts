@@ -221,7 +221,12 @@ export async function runStructuredDiscoveryScan(
       ? `Reached page checkpoint (${MAX_SAFETY_PAGES} pages). Resume to fetch remaining listings.`
       : `Scan completed for the accessible listing source (${session.jobsDiscovered} unique, ${session.jobsRetained} retained).`,
     stopReason: capped ? `Reached ${MAX_SAFETY_PAGES}-page safety checkpoint.` : null,
-    completenessStatus: capped ? 'partial' : 'complete',
+    completenessStatus: capped ? 'partial' : session.jobsDiscovered > 0 ? 'complete' : 'none',
+    completionOutcome: capped
+      ? 'incomplete'
+      : session.jobsDiscovered > 0
+        ? 'completed_with_results'
+        : 'completed_zero_results',
     finishedAt: finishedNow,
     updatedAt: finishedNow,
   };

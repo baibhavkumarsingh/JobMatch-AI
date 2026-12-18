@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { extractPageDomSnapshot } from '../src/core/crawler/dom/dom-job-discovery';
+import { extractSnapshotWithReadinessWait } from '../src/core/crawler/dom/dom-readiness';
 import {
   advancePaginationSafely,
   detectPaginationControl,
@@ -33,15 +34,18 @@ export default defineContentScript({
       }
 
       if (message.type === 'EXTRACT_PAGE_LISTINGS') {
-        try {
-          const snapshot = extractPageDomSnapshot(document, window.location.href);
-          const pagination = detectPaginationControl(document, window.location.href);
+        (async () => {
+          const { snapshot, pagination } = await extractSnapshotWithReadinessWait(
+            document,
+            window.location.href,
+            { maxWaitMs: 4500, pollIntervalMs: 250 },
+          );
           sendResponse(createSuccessResult({ snapshot, pagination }));
-        } catch (err) {
+        })().catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           sendResponse(createErrorResult('PARSE_ERROR', msg, 'ui'));
-        }
-        return false;
+        });
+        return true;
       }
 
       if (message.type === 'ADVANCE_PORTAL_PAGINATION') {

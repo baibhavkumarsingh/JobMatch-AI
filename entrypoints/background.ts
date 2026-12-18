@@ -1,4 +1,8 @@
 import { browser } from 'wxt/browser';
+import {
+  JOBMATCH_CRAWL_ALARM_NAME,
+  reconcileCrawlStateOnWakeup,
+} from '../src/core/background/crawl-alarm-coordinator';
 import { createBackgroundMessageRouter } from '../src/core/background/router';
 import {
   CONTENT_SCRIPT_MESSAGE_TYPES,
@@ -30,11 +34,22 @@ export default defineBackground(() => {
     try {
       await patchLifecycleState({ lastStartupAt: new Date().toISOString() });
       await recoverInterruptedScans();
+      await reconcileCrawlStateOnWakeup();
       await purgeExpiredStagedUploads();
     } catch (err) {
       console.warn('[JobMatch AI] Failed to persist startup / recover scans:', err);
     }
   };
+
+  if (browser.alarms?.onAlarm) {
+    browser.alarms.onAlarm.addListener((alarm) => {
+      if (alarm?.name === JOBMATCH_CRAWL_ALARM_NAME) {
+        void reconcileCrawlStateOnWakeup().catch((err: unknown) => {
+          console.warn('[JobMatch AI] Alarm wakeup reconciliation failed:', err);
+        });
+      }
+    });
+  }
 
   browser.runtime.onInstalled.addListener(() => {
     void configureSidePanelBehavior();

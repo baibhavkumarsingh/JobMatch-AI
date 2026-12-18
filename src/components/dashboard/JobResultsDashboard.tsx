@@ -96,8 +96,15 @@ function JobResultCard({
             </span>
           )}
           {isStale && (
-            <span className="pill pill-unknown" data-testid="card-stale-badge">
-              Stale
+            <span
+              className="pill pill-unknown"
+              data-testid="card-stale-badge"
+              title={
+                item.staleReason ??
+                'Candidate profile or preferences changed since this evaluation was computed.'
+              }
+            >
+              Evaluation Stale
             </span>
           )}
         </div>
@@ -109,9 +116,31 @@ function JobResultCard({
         <span className="chip">
           Exp: {item.experienceRequirementText ?? 'Unknown / Not stated'}
         </span>
-        <span className="chip">Source: {job.sourceAts}</span>
-        <span className="chip">Desc: {job.completenessStatus}</span>
+        <span className="chip">
+          Source: {job.discoveryMethod ?? job.sourceAts}
+        </span>
+        <span className="chip">
+          Desc:{' '}
+          {(job.descriptionCompleteness ?? job.completenessStatus) === 'listing_summary'
+            ? 'listing summary'
+            : (job.descriptionCompleteness ?? job.completenessStatus)}
+        </span>
       </div>
+
+      {job.description && (
+        <p className="muted-inline card-desc-snippet">
+          {job.description.length > 180
+            ? `${job.description.slice(0, 180).trim()}…`
+            : job.description}
+        </p>
+      )}
+
+      {evaluation?.technicalMatch.status === 'insufficient_data' &&
+        evaluation.technicalMatch.insufficientDataReason && (
+          <div className="muted-inline" data-testid="card-insufficient-reason">
+            <strong>Evaluation note:</strong> {evaluation.technicalMatch.insufficientDataReason}
+          </div>
+        )}
 
       {matchedSkills.length > 0 && (
         <div className="muted-inline">
@@ -200,7 +229,9 @@ function JobResultCard({
             rel="noopener noreferrer"
             className="mini-button link-button"
           >
-            Open Original Link
+            {job.urlKind === 'listing_page_fallback'
+              ? 'Open Listing Page'
+              : 'Open Original Link'}
           </a>
         ) : (
           <span className="muted-inline">Invalid job link</span>
@@ -218,6 +249,9 @@ interface JobResultsDashboardProps {
   filters: ResultsFilterCriteria;
   compareIds: string[];
   compareNotice: string | null;
+  hasProfile?: boolean;
+  staleCount?: number;
+  isRecalculating?: boolean;
   pageSize?: number;
   onChangeFilters: (next: ResultsFilterCriteria) => void;
   onResetFilters: () => void;
@@ -226,6 +260,8 @@ interface JobResultsDashboardProps {
   onOpenDetail: (jobId: string) => void;
   onToggleCompare: (jobId: string) => void;
   onOpenCompareView?: () => void;
+  onOpenResume?: () => void;
+  onRecalculateStale?: () => void;
 }
 
 export function JobResultsDashboard({
@@ -236,6 +272,9 @@ export function JobResultsDashboard({
   filters,
   compareIds,
   compareNotice,
+  hasProfile = true,
+  staleCount = 0,
+  isRecalculating = false,
   pageSize = DEFAULT_BUCKET_PAGE_SIZE,
   onChangeFilters,
   onResetFilters,
@@ -244,6 +283,8 @@ export function JobResultsDashboard({
   onOpenDetail,
   onToggleCompare,
   onOpenCompareView,
+  onOpenResume,
+  onRecalculateStale,
 }: JobResultsDashboardProps) {
   const [visibleLimit, setVisibleLimit] = useState(pageSize);
 
@@ -303,19 +344,51 @@ export function JobResultsDashboard({
     );
   };
 
+  const selectedScan =
+    filters.scanIdFilter !== 'all'
+      ? scans.find((s) => s.scanId === filters.scanIdFilter) ?? null
+      : null;
+  const selectedScanJobCount = selectedScan
+    ? allJobs.filter((item) => item.job.scanId === selectedScan.scanId).length
+    : allJobs.length;
+
   return (
     <section className="resume-card" aria-label="Ranked Job Results">
       <div className="field-top-row">
         <div>
           <h2 className="section-title">
-            Ranked Job Results ({filteredJobs.length} / {allJobs.length})
+            Ranked Job Results ({filteredJobs.length} / {selectedScanJobCount})
           </h2>
           <p className="section-subtitle">
             5 independent dimensions: Technical Match %, Eligibility Gate, Evidence Quality,
             Preference Alignment, and JD Completeness.
           </p>
+          <p className="muted-inline" data-testid="scan-scope-summary">
+            {selectedScan ? (
+              <>
+                <strong>Selected Scan:</strong> {selectedScan.portalOrigin} ({selectedScan.state}) —{' '}
+                <strong>{selectedScanJobCount}</strong> job(s) in scan |{' '}
+                <strong>{filteredJobs.length}</strong> matching filters |{' '}
+                <strong>{allJobs.length}</strong> total stored
+              </>
+            ) : (
+              <>
+                <strong>All Stored Jobs:</strong> {allJobs.length} across {scans.length} scan(s) |{' '}
+                <strong>{filteredJobs.length}</strong> matching current filters
+              </>
+            )}
+          </p>
         </div>
         <div className="dropzone-actions">
+          {selectedScan && (
+            <button
+              type="button"
+              className="mini-button"
+              onClick={() => onChangeFilters({ ...filters, scanIdFilter: 'all' })}
+            >
+              Show All Scans
+            </button>
+          )}
           {compareIds.length >= 2 && onOpenCompareView && (
             <button
               type="button"
@@ -330,6 +403,35 @@ export function JobResultsDashboard({
           </button>
         </div>
       </div>
+
+      {hasProfile === false && (
+        <div className="banner banner-warn field-top-row" role="note" data-testid="no-resume-discovery-banner">
+          <span>
+            Upload your resume whenever you&apos;re ready to see personalized match scores. Job discovery works without a resume.
+          </span>
+          {onOpenResume && (
+            <button type="button" className="mini-button" onClick={onOpenResume}>
+              Go to My Resume
+            </button>
+          )}
+        </div>
+      )}
+
+      {hasProfile && staleCount > 0 && onRecalculateStale && (
+        <div className="banner banner-warn field-top-row" role="note" data-testid="results-stale-banner">
+          <span>
+            {staleCount} evaluation(s) are stale (scored under an older profile or preferences revision — the job listings themselves are unchanged).
+          </span>
+          <button
+            type="button"
+            className="mini-button"
+            disabled={isRecalculating}
+            onClick={onRecalculateStale}
+          >
+            {isRecalculating ? 'Recalculating…' : 'Recalculate Evaluations'}
+          </button>
+        </div>
+      )}
 
       {compareNotice && (
         <div className="banner banner-warn" role="note">
@@ -524,11 +626,18 @@ export function JobResultsDashboard({
             buckets.notEligibleOrPoor,
             'No Not Eligible or Poor Matches under current filters.',
           )}
-          {(buckets.insufficientData.length > 0 || buckets.unscored.length > 0) &&
+          {buckets.insufficientData.length > 0 &&
             renderBucket(
-              'Insufficient Data / Awaiting Profile',
-              'bucket-other',
-              [...buckets.insufficientData, ...buckets.unscored],
+              'Insufficient JD Data',
+              'bucket-insufficient-jd',
+              buckets.insufficientData,
+              '',
+            )}
+          {buckets.unscored.length > 0 &&
+            renderBucket(
+              'Awaiting Profile',
+              'bucket-awaiting-profile',
+              buckets.unscored,
               '',
             )}
         </div>

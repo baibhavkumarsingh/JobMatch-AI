@@ -12,18 +12,38 @@ import { canonicalizeJobUrl, normalizeDiscoveredJob } from '../normalization/nor
 import { parseRobotsTxtForPath } from '../safety/robots-policy';
 import { evaluateHttpStopCondition } from '../safety/stop-conditions';
 import type { FetchLike } from '../types/adapter';
+import type { DomJobCandidate } from '../types/generic';
 import {
   DEFAULT_GENERIC_LIMITS,
   type DiscoveryMethod,
+  type DomDiscoveryDiagnostics,
   type ExtractedJobDetails,
   type GenericInteractionLimits,
   type JsonLdJobPosting,
   type PaginationDetection,
 } from '../types/generic';
 import type { DiscoveredJobRecord } from '../types/job';
-import type { ScanSessionRecord } from '../types/scan';
+import type {
+  CrawlRejectionRecord,
+  CrawlSourceChannel,
+  DetailCompletionStatus,
+  FailedRequestSample,
+  InventoryCompletionStatus,
+  ScanSessionRecord,
+} from '../types/scan';
+import {
+  buildDeterministicTaskId,
+  incrementRejectionCounter,
+  type EnqueueCrawlTaskInput,
+  type ScanQueueCounts,
+} from '../../../storage/crawl-queue-repository';
 import { fetchAndExtractJobDetail, type DetailFetchResult } from './detail-fetcher';
 import { extractedDetailsToPhase3Input, extractStructuredJobDetails } from './jd-extractor';
+import {
+  hasVacancyDescriptionSignals,
+  isSitemapResourceUrl,
+  validateJobCandidate,
+} from './job-vacancy-validator';
 import { parseJobPostingJsonLd } from './jsonld-parser';
 import { discoverJobUrlsFromSitemaps, type ParsedSitemapXml } from './sitemap-parser';
 
@@ -53,11 +73,33 @@ export interface GenericOffscreenBridge {
   ) => Promise<{ snapshot: DomPageSnapshot; pagination: PaginationDetection }>;
 }
 
+export interface GenericQueueDeps {
+  enqueueTasks: (inputs: readonly EnqueueCrawlTaskInput[]) => Promise<unknown>;
+  claimBatch: (opts: {
+    scanId: string;
+    kind?: 'discovery' | 'detail';
+    limit: number;
+    leaseOwner: string;
+  }) => Promise<Array<{ taskId: string; leaseEpoch: number; canonicalUrl: string }>>;
+  completeTask: (opts: {
+    taskId: string;
+    leaseOwner: string;
+    leaseEpoch: number;
+    outcome: 'completed' | 'rejected' | 'failed_permanent' | 'skipped_blocked' | 'retry';
+    lastHttpStatus?: number | null;
+    lastError?: string | null;
+  }) => Promise<{ committed: boolean }>;
+  getQueueCounts: (scanId: string) => Promise<ScanQueueCounts>;
+  recordRejectionSample: (record: CrawlRejectionRecord) => Promise<boolean>;
+}
+
 export interface GenericPersistenceDeps {
   saveSession: (session: ScanSessionRecord) => Promise<void>;
   loadSession: (scanId: string) => Promise<ScanSessionRecord | undefined>;
   upsertJobsBatch: (jobs: readonly DiscoveredJobRecord[]) => Promise<void>;
   loadJobsForScan: (scanId: string) => Promise<DiscoveredJobRecord[]>;
+  deleteJobsByIds?: (ids: readonly string[]) => Promise<void>;
+  queueDeps?: GenericQueueDeps;
 }
 
 export interface RunGenericScanOptions {
@@ -69,6 +111,63 @@ export interface RunGenericScanOptions {
   candidateProfile?: CandidateProfileBundle | null;
   limits?: Partial<GenericInteractionLimits>;
   onProgress?: (session: ScanSessionRecord) => void;
+}
+
+function domCandidateToRecord(
+  cand: DomJobCandidate,
+  scanId: string,
+  nowIso: string,
+): DiscoveredJobRecord {
+  const summaryParts: string[] = [];
+  if (cand.experienceHint) {
+    summaryParts.push(`Work Experience: ${cand.experienceHint}`);
+  }
+  if (cand.skillsHint && cand.skillsHint.length > 0) {
+    summaryParts.push(`Required Skills: ${cand.skillsHint.join(', ')}`);
+  }
+  if (cand.descriptionHint && cand.descriptionHint.trim().length > 0) {
+    summaryParts.push(cand.descriptionHint.trim());
+  }
+  const rawSummary = summaryParts.join('\n').trim();
+  const inlineDescription = rawSummary.length >= 25 ? rawSummary : null;
+
+  const baseRecord = normalizeDiscoveredJob({
+    scanId,
+    companyName: cand.companyHint ?? null,
+    title: cand.title ?? 'Job Opening',
+    originalUrl: cand.url,
+    location: cand.locationHint,
+    employmentType: null,
+    department: null,
+    descriptionHtmlOrText: inlineDescription,
+    publishedAt: null,
+    sourceAts: 'generic',
+    sourceRecordId: cand.verifiedJobId ?? cand.cardKey ?? null,
+    sourceMetadata: {
+      discovery: 'dom_listings',
+      confidence: cand.confidence,
+      evidence: cand.evidence.join('; '),
+      urlKind: cand.urlKind ?? 'job_detail',
+      ...(cand.experienceHint ? { experienceHint: cand.experienceHint } : {}),
+      ...(cand.skillsHint && cand.skillsHint.length > 0
+        ? { skillsHint: cand.skillsHint.join(', ') }
+        : {}),
+    },
+    nowIso,
+  });
+
+  return {
+    ...baseRecord,
+    canonicalUrl: cand.canonicalUrl || baseRecord.canonicalUrl,
+    discoveryMethod: 'dom_listings',
+    urlKind: cand.urlKind ?? 'job_detail',
+    completenessStatus: 'partial',
+    descriptionCompleteness: inlineDescription ? 'listing_summary' : 'unavailable',
+  };
+}
+
+function buildSnapshotSignature(candidates: readonly DomJobCandidate[]): string {
+  return candidates.map((c) => `${c.cardKey ?? c.canonicalUrl}:${c.title ?? ''}`).join('|');
 }
 
 /**
@@ -139,6 +238,33 @@ export async function runGenericPortalScan(
   let pagesOrSitemapsInspected = session.pagesOrSitemapsInspected ?? 0;
   let paginationProgress: string | null = session.paginationProgress ?? null;
   let blockedReason: string | null = null;
+  let latestDomDiagnostics: DomDiscoveryDiagnostics | null = session.domDiagnostics ?? null;
+
+  const mergeDomDiagnostics = (incoming: DomDiscoveryDiagnostics | undefined, pagesInspected: number) => {
+    if (!incoming) return;
+    if (!latestDomDiagnostics) {
+      latestDomDiagnostics = {
+        ...incoming,
+        pagesActuallyInspected: pagesInspected,
+      };
+      return;
+    }
+    const mergedRejected: Record<string, number> = { ...latestDomDiagnostics.rejectedByReason };
+    for (const [reason, count] of Object.entries(incoming.rejectedByReason)) {
+      mergedRejected[reason] = (mergedRejected[reason] ?? 0) + count;
+    }
+    latestDomDiagnostics = {
+      ...incoming,
+      visibleCardCandidates: Math.max(latestDomDiagnostics.visibleCardCandidates, incoming.visibleCardCandidates),
+      selectorMatches: Math.max(latestDomDiagnostics.selectorMatches, incoming.selectorMatches),
+      acceptedCount: latestDomDiagnostics.acceptedCount + incoming.acceptedCount,
+      rejectedByReason: mergedRejected,
+      paginationControlCount: Math.max(latestDomDiagnostics.paginationControlCount, incoming.paginationControlCount),
+      pagesActuallyInspected: pagesInspected,
+      domChangesObserved: latestDomDiagnostics.domChangesObserved + incoming.domChangesObserved,
+      waitCyclesMs: latestDomDiagnostics.waitCyclesMs + incoming.waitCyclesMs,
+    };
+  };
 
   const addJsonLdPostings = (rawScripts: string[], sourceUrl: string) => {
     const ldRes = parseJobPostingJsonLd(rawScripts, sourceUrl);
@@ -193,6 +319,7 @@ export async function runGenericPortalScan(
     try {
       const initialDom = await options.tabDomBridge.extractCurrentPage();
       pagesOrSitemapsInspected++;
+      mergeDomDiagnostics(initialDom.snapshot.diagnostics, pagesOrSitemapsInspected);
 
       if (initialDom.snapshot.blockedByWall) {
         blockedReason = initialDom.snapshot.blockedByWall;
@@ -205,27 +332,7 @@ export async function runGenericPortalScan(
           usedMethods.add('dom_listings');
           const nowIso = new Date().toISOString();
           for (const cand of initialDom.snapshot.candidates) {
-            discoveredStubs.push(
-              normalizeDiscoveredJob({
-                scanId: session.scanId,
-                companyName: null,
-                title: cand.title ?? 'Job Opening',
-                originalUrl: cand.url,
-                location: cand.locationHint,
-                employmentType: null,
-                department: null,
-                descriptionHtmlOrText: null,
-                publishedAt: null,
-                sourceAts: 'generic',
-                sourceRecordId: null,
-                sourceMetadata: {
-                  discovery: 'dom_listings',
-                  confidence: cand.confidence,
-                  evidence: cand.evidence.join('; '),
-                },
-                nowIso,
-              }),
-            );
+            discoveredStubs.push(domCandidateToRecord(cand, session.scanId, nowIso));
           }
         }
 
@@ -236,6 +343,11 @@ export async function runGenericPortalScan(
         let noGrowthStreak = 0;
         let currentPag = initialDom.pagination;
         const visitedUrls = new Set<string>([canonicalizeJobUrl(initialDom.snapshot.pageUrl)]);
+        const seenPageSignatures = new Set<string>();
+        const initialSig = buildSnapshotSignature(initialDom.snapshot.candidates);
+        if (initialSig) {
+          seenPageSignatures.add(initialSig);
+        }
 
         while (currentPag.kind !== 'none' && pagStep < limits.maxPaginationPages) {
           const persisted = await options.persistence.loadSession(session.scanId);
@@ -253,6 +365,15 @@ export async function runGenericPortalScan(
 
           pagStep++;
           paginationProgress = `Page/Step ${pagStep} (${currentPag.kind})`;
+          emit({
+            ...session,
+            state: 'discovering',
+            pagesOrSitemapsInspected,
+            paginationProgress,
+            jobsDiscovered: discoveredStubs.length,
+            statusMessage: `Processing pagination (${paginationProgress})...`,
+            lastActivityAt: new Date().toISOString(),
+          });
 
           if (currentPag.nextPageUrl) {
             const nextCanonical = canonicalizeJobUrl(currentPag.nextPageUrl);
@@ -292,28 +413,22 @@ export async function runGenericPortalScan(
                 blockedReason = snap.blockedByWall;
                 break;
               }
+              const pageSig = buildSnapshotSignature(snap.candidates);
+              if (pageSig && seenPageSignatures.has(pageSig)) {
+                break;
+              }
+              if (pageSig) {
+                seenPageSignatures.add(pageSig);
+              }
               if (snap.jsonLdScripts.length > 0) {
                 addJsonLdPostings(snap.jsonLdScripts, currentPag.nextPageUrl);
               }
-              const nowIso = new Date().toISOString();
-              for (const cand of snap.candidates) {
-                discoveredStubs.push(
-                  normalizeDiscoveredJob({
-                    scanId: session.scanId,
-                    companyName: null,
-                    title: cand.title ?? 'Job Opening',
-                    originalUrl: cand.url,
-                    location: cand.locationHint,
-                    employmentType: null,
-                    department: null,
-                    descriptionHtmlOrText: null,
-                    publishedAt: null,
-                    sourceAts: 'generic',
-                    sourceRecordId: null,
-                    sourceMetadata: { discovery: 'dom_listings', confidence: cand.confidence },
-                    nowIso,
-                  }),
-                );
+              if (snap.candidates.length > 0) {
+                usedMethods.add('dom_listings');
+                const nowIso = new Date().toISOString();
+                for (const cand of snap.candidates) {
+                  discoveredStubs.push(domCandidateToRecord(cand, session.scanId, nowIso));
+                }
               }
               currentPag = parsedPage.pagination;
             } else {
@@ -330,37 +445,38 @@ export async function runGenericPortalScan(
               blockedReason = adv.outcome.stopReason;
               break;
             }
-            if (adv.outcome.action === 'no_new_results' || adv.outcome.action === 'none') {
+
+            const pageSig = buildSnapshotSignature(adv.snapshot.candidates);
+            const repeatedPage = Boolean(pageSig && seenPageSignatures.has(pageSig));
+            if (pageSig) {
+              seenPageSignatures.add(pageSig);
+            }
+
+            if (
+              repeatedPage ||
+              adv.outcome.action === 'no_new_results' ||
+              adv.outcome.action === 'none'
+            ) {
               noGrowthStreak++;
-              if (noGrowthStreak >= limits.maxScrollNoGrowthStreak) {
+              if (repeatedPage || noGrowthStreak >= limits.maxScrollNoGrowthStreak) {
                 break;
               }
+              continue;
             } else {
               noGrowthStreak = 0;
             }
 
+            mergeDomDiagnostics(adv.snapshot.diagnostics, pagesOrSitemapsInspected);
+
             if (adv.snapshot.jsonLdScripts.length > 0) {
               addJsonLdPostings(adv.snapshot.jsonLdScripts, adv.snapshot.pageUrl);
             }
-            const nowIso = new Date().toISOString();
-            for (const cand of adv.snapshot.candidates) {
-              discoveredStubs.push(
-                normalizeDiscoveredJob({
-                  scanId: session.scanId,
-                  companyName: null,
-                  title: cand.title ?? 'Job Opening',
-                  originalUrl: cand.url,
-                  location: cand.locationHint,
-                  employmentType: null,
-                  department: null,
-                  descriptionHtmlOrText: null,
-                  publishedAt: null,
-                  sourceAts: 'generic',
-                  sourceRecordId: null,
-                  sourceMetadata: { discovery: 'dom_listings', confidence: cand.confidence },
-                  nowIso,
-                }),
-              );
+            if (adv.snapshot.candidates.length > 0) {
+              usedMethods.add('dom_listings');
+              const nowIso = new Date().toISOString();
+              for (const cand of adv.snapshot.candidates) {
+                discoveredStubs.push(domCandidateToRecord(cand, session.scanId, nowIso));
+              }
             }
             currentPag = adv.pagination;
           }
@@ -405,23 +521,7 @@ export async function runGenericPortalScan(
               usedMethods.add('dom_listings');
               const nowIso = new Date().toISOString();
               for (const cand of snap.candidates) {
-                discoveredStubs.push(
-                  normalizeDiscoveredJob({
-                    scanId: session.scanId,
-                    companyName: null,
-                    title: cand.title ?? 'Job Opening',
-                    originalUrl: cand.url,
-                    location: cand.locationHint,
-                    employmentType: null,
-                    department: null,
-                    descriptionHtmlOrText: null,
-                    publishedAt: null,
-                    sourceAts: 'generic',
-                    sourceRecordId: null,
-                    sourceMetadata: { discovery: 'dom_listings', confidence: cand.confidence },
-                    nowIso,
-                  }),
-                );
+                discoveredStubs.push(domCandidateToRecord(cand, session.scanId, nowIso));
               }
             }
           }
@@ -437,6 +537,7 @@ export async function runGenericPortalScan(
     try {
       const sitemapRes = await discoverJobUrlsFromSitemaps({
         portalOrigin: approvedOrigin,
+        portalUrl: session.portalUrl,
         robotsTxt,
         fetchFn: options.fetchFn,
         parseSitemapXmlFn: options.offscreenBridge
@@ -496,10 +597,34 @@ export async function runGenericPortalScan(
       ? 'hybrid_generic'
       : usedMethods.values().next().value ?? 'dom_listings';
 
+  const initialPersistable = dedupedListings.uniqueJobs.filter((j) => {
+    if (j.title === 'Job Opening (From Sitemap)') return false;
+    const initialValidation = validateJobCandidate({
+      title: j.title,
+      url: j.originalUrl,
+      urlKind: j.urlKind,
+      verifiedJobId: j.sourceRecordId,
+      companyHint: j.companyName,
+      locationHint: j.location,
+      descriptionHint: j.description,
+      hasJsonLdJobPosting: j.sourceMetadata?.discovery === 'json_ld',
+    });
+    return (
+      initialValidation.classification === 'confirmed_vacancy' ||
+      initialValidation.classification === 'probable_vacancy'
+    );
+  });
+  const initialFiltered = applyJobFilters(initialPersistable, session.filters);
+  if (initialFiltered.jobs.length > 0) {
+    await options.persistence.upsertJobsBatch(initialFiltered.jobs);
+  }
+
   emit({
     ...session,
     state: 'enumerating',
     discoveryMethod,
+    jobsDiscovered: dedupedListings.uniqueJobs.length,
+    jobsRetained: initialFiltered.retainedCount,
     listingUrlsDiscovered: dedupedListings.uniqueJobs.length,
     duplicateCount: dedupedListings.duplicateCount,
     pagesOrSitemapsInspected,
@@ -514,12 +639,59 @@ export async function runGenericPortalScan(
     ? prepareCandidateMatchContext(options.candidateProfile)
     : null;
 
+const MAX_FAILED_REQUEST_SAMPLES = 15;
+
+function sanitizeUrlForDiagnostics(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split(/[?#]/)[0] ?? rawUrl;
+  }
+}
+
   const finalJobs: DiscoveredJobRecord[] = [];
+  const unresolvedSitemapUrls: string[] = [];
+  const rejectedJobIds: string[] = [];
+  const failedRequestSamples: FailedRequestSample[] = [
+    ...(session.failedRequestSamples ?? []),
+  ].slice(0, MAX_FAILED_REQUEST_SAMPLES);
+  let rejectedNonVacancyCount = 0;
   let descriptionsExtracted = 0;
+  let listingSummariesExtracted = 0;
   let incompleteDescriptions = 0;
   let failedRequests = session.failedRequestCount;
   let matchedCount = 0;
   let detailFetchedCount = 0;
+
+  let rejectionCounters: Record<string, Record<string, number>> = {
+    ...(session.rejectionCounters ?? {}),
+  };
+  const queueDeps = options.persistence.queueDeps;
+  const leaseOwner = `sw_${session.scanId}_${Date.now()}`;
+  if (queueDeps && dedupedListings.uniqueJobs.length > 0) {
+    await queueDeps.enqueueTasks(
+      dedupedListings.uniqueJobs.map((j) => {
+        const rawSource = String(j.sourceMetadata?.discovery ?? discoveryMethod);
+        const channel: CrawlSourceChannel =
+          rawSource === 'sitemap'
+            ? 'sitemap'
+            : rawSource === 'json_ld'
+              ? 'json_ld'
+              : rawSource === 'ats_api'
+                ? 'ats_api'
+                : 'dom_listing';
+        return {
+          scanId: session.scanId,
+          kind: 'detail' as const,
+          sourceChannel: channel,
+          targetUrl: j.originalUrl,
+          canonicalUrl: j.canonicalUrl,
+          jobId: j.id,
+        };
+      }),
+    );
+  }
 
   for (const candidate of dedupedListings.uniqueJobs) {
     const persisted = await options.persistence.loadSession(session.scanId);
@@ -528,12 +700,51 @@ export async function runGenericPortalScan(
       return persisted;
     }
 
+    const detailTaskId = buildDeterministicTaskId(session.scanId, 'detail', candidate.canonicalUrl);
+    let claimedEpoch: number | null = null;
+    if (queueDeps) {
+      const leased = await queueDeps.claimBatch({
+        scanId: session.scanId,
+        kind: 'detail',
+        limit: 1,
+        leaseOwner,
+      });
+      const match = leased.find((t) => t.taskId === detailTaskId);
+      if (match) {
+        claimedEpoch = match.leaseEpoch;
+      }
+    }
+
     let resolvedJob = candidate;
     let details: ExtractedJobDetails | null = candidate.extractedDetails ?? null;
+    let detailFetchFailed = false;
 
     // Skip detail fetch if JSON-LD already supplied a complete description
+    // or if this candidate is an inline SPA card pointing back to the listing page itself
+    const pointsToListingRoot =
+      canonicalizeJobUrl(candidate.originalUrl) === canonicalizeJobUrl(session.portalUrl);
+    if (isSitemapResourceUrl(candidate.originalUrl)) {
+      rejectedJobIds.push(candidate.id);
+      rejectionCounters = incrementRejectionCounter(
+        rejectionCounters,
+        'dom_listing',
+        'sitemap_resource_excluded',
+      );
+      if (queueDeps && claimedEpoch !== null) {
+        await queueDeps.completeTask({
+          taskId: detailTaskId,
+          leaseOwner,
+          leaseEpoch: claimedEpoch,
+          outcome: 'rejected',
+          lastError: 'Excluded sitemap resource URL from detail fetching',
+        });
+      }
+      continue;
+    }
+
     const needsDetailFetch =
       (!candidate.description || candidate.completenessStatus !== 'complete') &&
+      !pointsToListingRoot &&
       detailFetchedCount < limits.maxDetailPagesPerScan &&
       !blockedReason;
 
@@ -551,20 +762,163 @@ export async function runGenericPortalScan(
       });
 
       if (detailRes.ok) {
-        resolvedJob = detailRes.job;
+        const hasJsonLd = detailRes.job.sourceMetadata?.detailExtractedFrom === 'json_ld+dom';
+        const hasJdSignals =
+          hasJsonLd || hasVacancyDescriptionSignals(detailRes.details, detailRes.job.description);
+        resolvedJob = {
+          ...detailRes.job,
+          urlKind: 'job_detail',
+          descriptionCompleteness:
+            detailRes.job.completenessStatus === 'complete' && hasJdSignals ? 'complete' : 'partial',
+        };
         details = detailRes.details;
       } else {
+        detailFetchFailed = true;
         failedRequests++;
+        if (failedRequestSamples.length < MAX_FAILED_REQUEST_SAMPLES) {
+          failedRequestSamples.push({
+            url: sanitizeUrlForDiagnostics(candidate.originalUrl),
+            status: detailRes.httpStatus ?? null,
+            errorMessage: detailRes.errorMessage ?? 'Detail fetch failed',
+            retryCount: detailRes.retryCount ?? 0,
+            timestamp: new Date().toISOString(),
+          });
+        }
         if (detailRes.blockedCategory === 'blocked') {
           blockedReason = detailRes.errorMessage;
         }
       }
     }
 
-    if (resolvedJob.description && resolvedJob.description.trim().length >= 40) {
+    const isSitemapPlaceholder =
+      candidate.title === 'Job Opening (From Sitemap)' &&
+      resolvedJob.title === 'Job Opening (From Sitemap)';
+    if (isSitemapPlaceholder) {
+      unresolvedSitemapUrls.push(candidate.originalUrl);
+      rejectedJobIds.push(candidate.id);
+      rejectionCounters = incrementRejectionCounter(
+        rejectionCounters,
+        'sitemap',
+        'unresolved_sitemap_placeholder',
+      );
+      if (queueDeps && claimedEpoch !== null) {
+        await queueDeps.completeTask({
+          taskId: detailTaskId,
+          leaseOwner,
+          leaseEpoch: claimedEpoch,
+          outcome: 'rejected',
+          lastError: 'Unresolved sitemap placeholder',
+        });
+      }
+      if (queueDeps) {
+        await queueDeps.recordRejectionSample({
+          id: `${session.scanId}_rej_${rejectedJobIds.length}`,
+          scanId: session.scanId,
+          sanitizedUrl: sanitizeUrlForDiagnostics(candidate.originalUrl),
+          canonicalUrl: candidate.canonicalUrl,
+          sourceChannel: 'sitemap',
+          stage: 'post_detail',
+          classification: 'unverified_link',
+          reason: 'Unresolved sitemap placeholder',
+          rejectedAt: new Date().toISOString(),
+        });
+      }
+      continue;
+    }
+
+    const hasJsonLd = resolvedJob.sourceMetadata?.detailExtractedFrom === 'json_ld+dom' ||
+      resolvedJob.sourceMetadata?.discovery === 'json_ld';
+    const postValidation = validateJobCandidate({
+      title: resolvedJob.title,
+      url: resolvedJob.originalUrl,
+      urlKind: resolvedJob.urlKind,
+      verifiedJobId: resolvedJob.sourceRecordId,
+      companyHint: resolvedJob.companyName,
+      locationHint: resolvedJob.location,
+      experienceHint: details?.experienceRequirement.value ?? null,
+      descriptionHint: resolvedJob.description,
+      hasJsonLdJobPosting: hasJsonLd,
+    });
+
+    const hasJdEvidence = hasVacancyDescriptionSignals(details, resolvedJob.description);
+    const hasConfirmedEvidence =
+      hasJsonLd || Boolean(resolvedJob.sourceRecordId) || hasJdEvidence;
+
+    if (
+      postValidation.classification === 'company_profile' ||
+      postValidation.classification === 'category_or_editorial' ||
+      postValidation.classification === 'unverified_link' ||
+      (postValidation.classification === 'probable_vacancy' &&
+        !detailFetchFailed &&
+        !hasConfirmedEvidence)
+    ) {
+      rejectedNonVacancyCount++;
+      rejectedJobIds.push(candidate.id);
+      const sourceChannel: CrawlSourceChannel =
+        candidate.sourceMetadata?.discovery === 'sitemap' ? 'sitemap' : 'dom_listing';
+      rejectionCounters = incrementRejectionCounter(
+        rejectionCounters,
+        sourceChannel,
+        postValidation.classification,
+      );
+      if (queueDeps && claimedEpoch !== null) {
+        await queueDeps.completeTask({
+          taskId: detailTaskId,
+          leaseOwner,
+          leaseEpoch: claimedEpoch,
+          outcome: 'rejected',
+          lastError: postValidation.reason,
+        });
+      }
+      if (queueDeps) {
+        await queueDeps.recordRejectionSample({
+          id: `${session.scanId}_rej_${rejectedJobIds.length}`,
+          scanId: session.scanId,
+          sanitizedUrl: sanitizeUrlForDiagnostics(resolvedJob.originalUrl),
+          canonicalUrl: resolvedJob.canonicalUrl,
+          sourceChannel,
+          stage: 'post_detail',
+          classification: postValidation.classification,
+          reason: postValidation.reason,
+          rejectedAt: new Date().toISOString(),
+        });
+      }
+      continue;
+    }
+
+    if (queueDeps && claimedEpoch !== null) {
+      await queueDeps.completeTask({
+        taskId: detailTaskId,
+        leaseOwner,
+        leaseEpoch: claimedEpoch,
+        outcome: detailFetchFailed
+          ? blockedReason
+            ? 'skipped_blocked'
+            : 'failed_permanent'
+          : 'completed',
+      });
+    }
+
+    const descKind =
+      resolvedJob.descriptionCompleteness ??
+      (resolvedJob.completenessStatus === 'complete'
+        ? 'complete'
+        : resolvedJob.description && resolvedJob.description.trim().length >= 40
+          ? 'partial'
+          : 'unavailable');
+
+    resolvedJob = {
+      ...resolvedJob,
+      descriptionCompleteness: descKind,
+    };
+
+    if (descKind === 'complete') {
       descriptionsExtracted++;
     } else {
       incompleteDescriptions++;
+      if (descKind === 'listing_summary') {
+        listingSummariesExtracted++;
+      }
     }
 
     // Run Phase 3 deterministic matching when profile exists and description is present
@@ -601,53 +955,185 @@ export async function runGenericPortalScan(
     }
 
     finalJobs.push(resolvedJob);
+    if (finalJobs.length % 10 === 0) {
+      const batchFiltered = applyJobFilters(finalJobs.slice(-10), session.filters);
+      if (batchFiltered.jobs.length > 0) {
+        await options.persistence.upsertJobsBatch(batchFiltered.jobs);
+      }
+      emit({
+        ...session,
+        descriptionsExtracted,
+        listingSummariesExtracted,
+        incompleteDescriptions,
+        statusMessage: `Extracting details (${finalJobs.length}/${dedupedListings.uniqueJobs.length})...`,
+        lastActivityAt: new Date().toISOString(),
+      });
+      await options.persistence.saveSession(session);
+    }
+  }
+
+  if (unresolvedSitemapUrls.length > 0 || rejectedNonVacancyCount > 0) {
+    if (!latestDomDiagnostics) {
+      latestDomDiagnostics = {
+        readyState: 'complete',
+        pageUrl: session.portalUrl,
+        snapshotTimestamp: new Date().toISOString(),
+        visibleCardCandidates: 0,
+        selectorMatches: 0,
+        acceptedCount: finalJobs.length,
+        rejectedByReason: {},
+        paginationControlCount: 0,
+        pagesActuallyInspected: pagesOrSitemapsInspected,
+        domChangesObserved: 0,
+        waitCyclesMs: 0,
+        pageAppearsLoading: false,
+        pageAppearsEmpty: finalJobs.length === 0,
+      };
+    }
+    if (unresolvedSitemapUrls.length > 0) {
+      latestDomDiagnostics.rejectedByReason.unresolved_sitemap_placeholder =
+        (latestDomDiagnostics.rejectedByReason.unresolved_sitemap_placeholder ?? 0) +
+        unresolvedSitemapUrls.length;
+    }
+    if (rejectedNonVacancyCount > 0) {
+      latestDomDiagnostics.rejectedByReason.non_vacancy_detail_page =
+        (latestDomDiagnostics.rejectedByReason.non_vacancy_detail_page ?? 0) +
+        rejectedNonVacancyCount;
+    }
+  }
+
+  if (rejectedJobIds.length > 0 && options.persistence.deleteJobsByIds) {
+    await options.persistence.deleteJobsByIds(rejectedJobIds);
   }
 
   const filtered = applyJobFilters(finalJobs, session.filters);
   await options.persistence.upsertJobsBatch(filtered.jobs);
 
   const nowIso = new Date().toISOString();
-  const hasAnyListings = dedupedListings.uniqueJobs.length > 0;
-  const zeroDescriptionsFromListings = hasAnyListings && descriptionsExtracted === 0;
+  const hasAnyListings = finalJobs.length > 0;
+  const zeroUsableDescriptions =
+    hasAnyListings && descriptionsExtracted === 0 && listingSummariesExtracted === 0;
+  const summaryOnlyRun =
+    hasAnyListings && descriptionsExtracted === 0 && listingSummariesExtracted > 0;
+  const pageNotReady = !hasAnyListings && Boolean(latestDomDiagnostics?.pageAppearsLoading);
+  const queueCounts = queueDeps ? await queueDeps.getQueueCounts(session.scanId) : null;
+  const remainingQueue = queueCounts?.remainingQueueCount ?? 0;
+  const inventoryStatus: InventoryCompletionStatus =
+    blockedReason && !hasAnyListings
+      ? 'blocked'
+      : blockedReason || pageNotReady
+        ? 'incomplete'
+        : 'complete';
+  const detailStatus: DetailCompletionStatus =
+    hasAnyListings && failedRequests === 0 && !zeroUsableDescriptions && remainingQueue === 0
+      ? 'complete'
+      : hasAnyListings
+        ? 'partial'
+        : 'none';
+
   const partialOrBlocked =
-    Boolean(blockedReason) || failedRequests > 0 || zeroDescriptionsFromListings;
+    Boolean(blockedReason) ||
+    failedRequests > 0 ||
+    zeroUsableDescriptions ||
+    pageNotReady ||
+    remainingQueue > 0;
 
-  const finalState = blockedReason && !hasAnyListings
-    ? 'blocked'
-    : partialOrBlocked
-      ? 'incomplete'
-      : 'completed';
-
-  const statusMessage = zeroDescriptionsFromListings
-    ? `Discovered ${dedupedListings.uniqueJobs.length} listing URL(s), but descriptions could not be extracted.`
-    : blockedReason
-      ? `Partial generic scan: ${descriptionsExtracted} description(s) extracted before access stopped (${blockedReason}).`
+  const finalState =
+    blockedReason && !hasAnyListings
+      ? 'blocked'
       : partialOrBlocked
-        ? `Generic scan partially completed: ${descriptionsExtracted} extracted, ${failedRequests} failed.`
-        : `Generic scan completed (${descriptionsExtracted} descriptions extracted, ${filtered.retainedCount} retained).`;
+        ? 'incomplete'
+        : 'completed';
+
+  const completionOutcome =
+    finalState === 'blocked'
+      ? 'blocked'
+      : finalState === 'incomplete'
+        ? 'incomplete'
+        : hasAnyListings
+          ? 'completed_with_results'
+          : 'completed_zero_results';
+
+  const diagnosticSummary = !hasAnyListings
+    ? pageNotReady
+      ? `Page readiness was not established within ${latestDomDiagnostics?.waitCyclesMs ?? 0}ms (readyState=${latestDomDiagnostics?.readyState ?? 'unknown'}, pageAppearsLoading=true); ${pagesOrSitemapsInspected} page(s)/sitemap(s) inspected with 0 confirmed job cards.`
+      : `Inspected ${pagesOrSitemapsInspected} page(s)/sitemap(s) on ${approvedOrigin} via ${discoveryMethod}; 0 accessible job cards, JobPosting JSON-LD records, or sitemap job URLs were found.`
+    : zeroUsableDescriptions
+      ? `Discovered ${dedupedListings.uniqueJobs.length} listing(s), but descriptions could not be extracted.`
+      : summaryOnlyRun
+        ? `Discovered ${dedupedListings.uniqueJobs.length} listing(s) with ${listingSummariesExtracted} inline card summary/summaries; full detail-page descriptions were not available from static card links.`
+        : blockedReason
+          ? `Stopped early after ${descriptionsExtracted} complete description(s) due to portal access restriction: ${blockedReason}`
+          : null;
+
+  const statusMessage = zeroUsableDescriptions
+    ? `Discovered ${dedupedListings.uniqueJobs.length} listing URL(s), but descriptions could not be extracted.`
+    : pageNotReady
+      ? `Scan incomplete: target page did not finish rendering job listings (readyState=${latestDomDiagnostics?.readyState ?? 'unknown'}).`
+      : blockedReason
+      ? `Partial generic scan: ${descriptionsExtracted} complete description(s) extracted before access stopped (${blockedReason}).`
+      : partialOrBlocked
+        ? `Generic scan partially completed: ${descriptionsExtracted} complete, ${listingSummariesExtracted} listing summaries, ${failedRequests} failed.`
+        : summaryOnlyRun
+          ? `Generic scan completed with ${listingSummariesExtracted} listing summary/summaries (${filtered.retainedCount} retained; full descriptions unavailable).`
+          : hasAnyListings
+            ? `Generic scan completed (${descriptionsExtracted} complete descriptions extracted, ${filtered.retainedCount} retained).`
+            : `Scan finished with 0 accessible job listings found across ${pagesOrSitemapsInspected} inspected page(s)/sitemap(s).`;
 
   const completedSession: ScanSessionRecord = {
     ...session,
     state: finalState,
     discoveryMethod,
-    jobsDiscovered: dedupedListings.uniqueJobs.length,
+    jobsDiscovered: finalJobs.length,
     jobsRetained: filtered.retainedCount,
     duplicateCount: dedupedListings.duplicateCount,
     failedRequestCount: failedRequests,
     listingUrlsDiscovered: dedupedListings.uniqueJobs.length,
     descriptionsExtracted,
+    listingSummariesExtracted,
     incompleteDescriptions,
     pagesOrSitemapsInspected,
     paginationProgress,
     matchedJobsCount: matchedCount,
-    sourcesAttempted: Array.from(new Set([...session.sourcesAttempted, `Generic (${discoveryMethod})`])),
+    sourcesAttempted: Array.from(
+      new Set([...session.sourcesAttempted, `Generic (${discoveryMethod})`]),
+    ),
     sourcesCompleted:
       finalState === 'completed'
         ? Array.from(new Set([...session.sourcesCompleted, `Generic (${discoveryMethod})`]))
         : session.sourcesCompleted,
-    stopReason: blockedReason ?? (zeroDescriptionsFromListings ? 'No job descriptions could be extracted.' : null),
+    stopReason:
+      blockedReason ??
+      (pageNotReady
+        ? 'page_not_ready'
+        : zeroUsableDescriptions
+          ? 'No job descriptions could be extracted.'
+          : !hasAnyListings
+            ? 'No accessible job listings found on inspected portal pages.'
+            : null),
     completenessStatus:
-      finalState === 'completed' ? 'complete' : hasAnyListings ? 'partial' : 'none',
+      finalState === 'completed' && hasAnyListings && !summaryOnlyRun && incompleteDescriptions === 0
+        ? 'complete'
+        : hasAnyListings
+          ? 'partial'
+          : 'none',
+    completionOutcome,
+    diagnosticSummary,
+    domDiagnostics: latestDomDiagnostics,
+    ...(failedRequestSamples.length > 0 ? { failedRequestSamples } : {}),
+    inventoryStatus,
+    detailStatus,
+    ...(queueCounts
+      ? {
+          pendingDiscoveryCount: queueCounts.pendingDiscoveryCount,
+          leasedDiscoveryCount: queueCounts.leasedDiscoveryCount,
+          pendingDetailCount: queueCounts.pendingDetailCount,
+          leasedDetailCount: queueCounts.leasedDetailCount,
+          remainingQueueCount: queueCounts.remainingQueueCount,
+        }
+      : {}),
+    ...(Object.keys(rejectionCounters).length > 0 ? { rejectionCounters } : {}),
+    lastCheckpointAt: nowIso,
     statusMessage,
     finishedAt: nowIso,
     updatedAt: nowIso,

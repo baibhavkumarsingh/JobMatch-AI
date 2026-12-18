@@ -1,5 +1,6 @@
 import type { DiscoveredJobRecord } from '../core/crawler/types/job';
 import type { ScanSessionRecord, ScanState } from '../core/crawler/types/scan';
+import { reclaimExpiredLeases } from './crawl-queue-repository';
 import { emitDataChange } from './data-events';
 import { getDatabase, type JobMatchDatabase } from './database';
 
@@ -147,6 +148,30 @@ export async function loadJobsForScan(
 }
 
 /**
+ * Deletes discovered job records that were rejected post-detail validation,
+ * preserving any job that has a saved bookmark or application tracking record.
+ */
+export async function deleteDiscoveredJobsByIds(
+  jobIds: readonly string[],
+  db: JobMatchDatabase = getDatabase(),
+): Promise<void> {
+  if (jobIds.length === 0) return;
+  await ensureOpen(db);
+  const [saved, apps] = await Promise.all([
+    db.savedJobs.toArray(),
+    db.applicationRecords.toArray(),
+  ]);
+  const protectedIds = new Set<string>([
+    ...saved.map((s) => s.jobId),
+    ...apps.map((a) => a.jobId),
+  ]);
+  const deletable = jobIds.filter((id) => !protectedIds.has(id));
+  if (deletable.length === 0) return;
+  await db.discoveredJobs.bulkDelete(deletable);
+  emitDataChange('jobs');
+}
+
+/**
  * Recovers scans interrupted by Manifest V3 service-worker termination by moving
  * orphaned active states into 'paused' so the user can resume from persisted cursorState.
  */
@@ -154,6 +179,7 @@ export async function recoverInterruptedScans(
   db: JobMatchDatabase = getDatabase(),
 ): Promise<number> {
   await ensureOpen(db);
+  await reclaimExpiredLeases(undefined, Date.now(), db);
   const now = new Date().toISOString();
   let recoveredCount = 0;
 

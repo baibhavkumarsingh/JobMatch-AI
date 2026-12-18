@@ -1,6 +1,19 @@
 import { browser } from 'wxt/browser';
 import { loadSavedProfileBundle } from '../../storage/resume-repository';
 import {
+  clearCrawlWakeupAlarmIfIdle,
+  ensureCrawlWakeupAlarm,
+  verifyAndRecoverPortalTab,
+} from './crawl-alarm-coordinator';
+import {
+  claimCrawlTasksBatch,
+  completeLeasedTask,
+  enqueueCrawlTasks,
+  getQueueCountsForScan,
+  recordRejectionSample,
+} from '../../storage/crawl-queue-repository';
+import {
+  deleteDiscoveredJobsByIds,
   findActiveScanForOrigin,
   loadJobsForScan,
   loadLatestScanForOrigin,
@@ -185,6 +198,7 @@ export class ScanOrchestrator {
     hasPermission: boolean;
     tabId?: number;
     allowGeneric?: boolean;
+    waitForCompletion?: boolean;
   }): Promise<{ ok: true; session: ScanSessionRecord } | { ok: false; code: string; message: string }> {
     let portalOrigin: string;
     try {
@@ -261,10 +275,12 @@ export class ScanOrchestrator {
       stopReason: null,
       completenessStatus: 'none',
       cursorState: { nextOffset: 0, pageIndex: 0, knownTotal: null },
+      originTabId: input.tabId ?? null,
       ...(detection.adapterAvailable ? { discoveryMethod: 'ats_api' as const } : {}),
     };
 
     await saveScanSession(initialSession);
+    void ensureCrawlWakeupAlarm().catch(() => {});
 
     const runPromise = (
       isGenericPortal
@@ -280,11 +296,30 @@ export class ScanOrchestrator {
               loadJobsForScan: (id) => loadJobsForScan(id),
             },
           })
-    ).finally(() => {
+    ).catch(async (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      const latest = (await loadScanSession(initialSession.scanId)) ?? initialSession;
+      const failed: ScanSessionRecord = {
+        ...latest,
+        state: 'error',
+        completionOutcome: 'error',
+        stopReason: msg,
+        statusMessage: `Scan failed: ${msg}`,
+        finishedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      await saveScanSession(failed);
+      this.onProgress?.(failed);
+      return failed;
+    }).finally(() => {
       activeRuns.delete(portalOrigin);
+      void clearCrawlWakeupAlarmIfIdle().catch(() => {});
     });
 
     activeRuns.set(portalOrigin, runPromise);
+    if (input.waitForCompletion === false) {
+      return { ok: true, session: initialSession };
+    }
     const completedOrStopped = await runPromise;
     return { ok: true, session: completedOrStopped };
   }
@@ -326,6 +361,14 @@ export class ScanOrchestrator {
         loadSession: (id) => loadScanSession(id),
         upsertJobsBatch: (jobs) => upsertDiscoveredJobsBatch(jobs),
         loadJobsForScan: (id) => loadJobsForScan(id),
+        deleteJobsByIds: (ids) => deleteDiscoveredJobsByIds(ids),
+        queueDeps: {
+          enqueueTasks: (tasks) => enqueueCrawlTasks(tasks),
+          claimBatch: (opts) => claimCrawlTasksBatch(opts),
+          completeTask: (opts) => completeLeasedTask(opts),
+          getQueueCounts: (id) => getQueueCountsForScan(id),
+          recordRejectionSample: (rec) => recordRejectionSample(rec),
+        },
       },
     });
   }
@@ -345,7 +388,10 @@ export class ScanOrchestrator {
     return paused;
   }
 
-  async resumeScan(scanId: string): Promise<{ ok: true; session: ScanSessionRecord } | { ok: false; message: string }> {
+  async resumeScan(
+    scanId: string,
+    options?: { waitForCompletion?: boolean },
+  ): Promise<{ ok: true; session: ScanSessionRecord } | { ok: false; message: string }> {
     const current = await loadScanSession(scanId);
     if (!current) {
       return { ok: false, message: 'Scan session not found.' };
@@ -371,9 +417,15 @@ export class ScanOrchestrator {
       !resumedSession.atsDetection.adapterAvailable &&
       resumedSession.atsDetection.status !== 'ambiguous';
 
+    const recoveredTab = isGenericPortal
+      ? await verifyAndRecoverPortalTab(current.originTabId ?? null, current.portalOrigin)
+      : { tabId: null, reason: null };
+
+    void ensureCrawlWakeupAlarm().catch(() => {});
+
     const runPromise = (
       isGenericPortal
-        ? this.runGenericWorkflow(resumedSession)
+        ? this.runGenericWorkflow(resumedSession, recoveredTab.tabId ?? undefined)
         : runStructuredDiscoveryScan({
             initialSession: resumedSession,
             fetchFn: this.fetchFn,
@@ -385,11 +437,30 @@ export class ScanOrchestrator {
               loadJobsForScan: (id) => loadJobsForScan(id),
             },
           })
-    ).finally(() => {
+    ).catch(async (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      const latest = (await loadScanSession(resumedSession.scanId)) ?? resumedSession;
+      const failed: ScanSessionRecord = {
+        ...latest,
+        state: 'error',
+        completionOutcome: 'error',
+        stopReason: msg,
+        statusMessage: `Scan failed: ${msg}`,
+        finishedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      await saveScanSession(failed);
+      this.onProgress?.(failed);
+      return failed;
+    }).finally(() => {
       activeRuns.delete(current.portalOrigin);
+      void clearCrawlWakeupAlarmIfIdle().catch(() => {});
     });
 
     activeRuns.set(current.portalOrigin, runPromise);
+    if (options?.waitForCompletion === false) {
+      return { ok: true, session: resumedSession };
+    }
     const result = await runPromise;
     return { ok: true, session: result };
   }

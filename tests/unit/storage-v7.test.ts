@@ -91,7 +91,7 @@ describe('Phase 7 Dexie v6 -> v7 Migration, Preferences & Stale Evaluation Fresh
     await v7Db.open();
 
     expect(v7Db.verno).toBe(DATABASE_VERSION);
-    expect(DATABASE_VERSION).toBe(7);
+    expect(DATABASE_VERSION).toBe(8);
     expect((await readSystemMetadata('schema_v7_migrated_at', v7Db))?.value).toBeTruthy();
 
     // Save preferences & verify persistence

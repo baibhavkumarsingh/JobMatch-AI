@@ -74,8 +74,15 @@ export interface JsonLdJobPosting {
 export interface DomJobCandidate {
   url: string;
   canonicalUrl: string;
+  urlKind?: 'job_detail' | 'listing_page_fallback';
+  verifiedJobId?: string | null;
+  cardKey?: string | null;
   title: string | null;
+  companyHint?: string | null;
   locationHint: string | null;
+  experienceHint?: string | null;
+  skillsHint?: string[];
+  descriptionHint?: string | null;
   confidence: number;
   evidence: string[];
 }
@@ -129,6 +136,30 @@ export const DEFAULT_GENERIC_LIMITS: GenericInteractionLimits = {
   maxDetailPagesPerScan: 120,
   maxDetailResponseBytes: 2 * 1024 * 1024,
 };
+
+export interface DomRejectionSample {
+  reason: string;
+  tag: string;
+  classes: string;
+  textPreview: string;
+}
+
+export interface DomDiscoveryDiagnostics {
+  readyState: string;
+  pageUrl: string;
+  snapshotTimestamp: string;
+  visibleCardCandidates: number;
+  selectorMatches: number;
+  acceptedCount: number;
+  rejectedByReason: Record<string, number>;
+  rejectionSamples?: DomRejectionSample[];
+  paginationControlCount: number;
+  pagesActuallyInspected: number;
+  domChangesObserved: number;
+  waitCyclesMs: number;
+  pageAppearsLoading: boolean;
+  pageAppearsEmpty: boolean;
+}
 
 export interface GenericMatchSummary {
   status: 'computed' | 'insufficient_data';

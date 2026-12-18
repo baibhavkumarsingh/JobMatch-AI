@@ -113,11 +113,15 @@ function parseExperienceBounds(text: string): {
   maxYears: number | null;
   ambiguous: boolean;
 } {
-  const rangeMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i);
+  const rangeMatch = text.match(
+    /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)?\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
+  );
   if (rangeMatch?.[1] && rangeMatch[2]) {
     return { minYears: Number(rangeMatch[1]), maxYears: Number(rangeMatch[2]), ambiguous: false };
   }
-  const plusMatch = text.match(/(?:at\s+least|minimum(?:\s+of)?|min\.?)?\s*(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)/i);
+  const plusMatch = text.match(
+    /(?:at\s+least|minimum(?:\s+of)?|min\.?|work\s+experience\s+of|experience\s*(?:of|:)?)\s*(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)/i,
+  );
   if (plusMatch?.[1]) {
     return { minYears: Number(plusMatch[1]), maxYears: null, ambiguous: false };
   }
@@ -248,7 +252,7 @@ export function extractStructuredJobDetails(
     lines.find(
       (l) =>
         classifyDetailHeading(l) !== 'company_about' &&
-        /\b(\d+\s*(?:\+|-\s*\d+|to\s*\d+)?\s*(?:years?|yrs?)(?:\s+(?:of|[a-z-]+)){0,4}\s+experience|fresher|fresh\s+graduate|entry[\s-]level)\b/i.test(
+        /\b((?:work\s+)?experience\s*(?:of|:|-)?\s*\d+(?:\.\d+)?(?:\s*(?:years?|yrs?))?\s*(?:(?:-|–|—|to)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?)|\+?\s*(?:years?|yrs?))|\d+(?:\.\d+)?\s*(?:years?|yrs?)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?)|\d+(?:\.\d+)?\s*(?:\+|(?:-|–|—|to)\s*\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of|[a-z-]+)){0,4}\s+experience|fresher|fresh\s+graduate|entry[\s-]level)\b/i.test(
           l,
         ),
     ) ??

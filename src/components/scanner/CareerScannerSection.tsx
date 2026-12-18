@@ -19,6 +19,35 @@ import { createRequestId } from '../../core/messaging/validator';
 
 const ACTIVE_STATES = new Set(['detecting', 'discovering', 'enumerating', 'filtering']);
 
+function formatHumanScanStage(session: ScanSessionRecord): string {
+  switch (session.state) {
+    case 'permission_required':
+      return 'Requesting permission';
+    case 'detecting':
+      return 'Detecting portal';
+    case 'discovering':
+      return session.paginationProgress ? 'Processing pagination' : 'Discovering listings';
+    case 'enumerating':
+      return 'Extracting descriptions';
+    case 'filtering':
+      return 'Saving jobs';
+    case 'completed':
+      return session.jobsDiscovered > 0 ? 'Completed with results' : 'Completed with zero results';
+    case 'incomplete':
+      return 'Incomplete';
+    case 'blocked':
+      return 'Blocked';
+    case 'paused':
+      return 'Paused';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'error':
+      return 'Error';
+    default:
+      return session.state;
+  }
+}
+
 export function CareerScannerSection() {
   const [portalUrl, setPortalUrl] = useState('');
   const [activeTabInfo, setActiveTabInfo] = useState<{ id: number; origin: string } | null>(null);
@@ -186,6 +215,13 @@ export function CareerScannerSection() {
       const targetOrigin = new URL(portalUrl.trim()).origin;
       if (activeTabInfo && activeTabInfo.origin === targetOrigin) {
         matchingTabId = activeTabInfo.id;
+      } else if (browser.tabs?.query) {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const tab = tabs[0];
+        if (typeof tab?.id === 'number' && tab.url && new URL(tab.url).origin === targetOrigin) {
+          matchingTabId = tab.id;
+          setActiveTabInfo({ id: tab.id, origin: targetOrigin });
+        }
       }
     } catch {
       matchingTabId = undefined;
@@ -439,10 +475,10 @@ export function CareerScannerSection() {
       {session && (
         <div className="sub-card" data-testid="scan-session-summary">
           <div className="field-top-row">
-            <span className="field-label">Scan State</span>
+            <span className="field-label">Scan Progress</span>
             <span
               className={`pill ${
-                session.state === 'completed'
+                session.state === 'completed' && session.jobsDiscovered > 0
                   ? 'pill-found'
                   : session.state === 'blocked' || session.state === 'error'
                     ? 'pill-fail'
@@ -450,16 +486,13 @@ export function CareerScannerSection() {
               }`}
               data-testid="scan-state"
             >
-              {session.state}
+              {formatHumanScanStage(session)}
             </span>
           </div>
           <p className="muted-note" data-testid="scan-status-message">
             {session.statusMessage}
           </p>
           <div className="two-col-inputs">
-            <span className="muted-inline" data-testid="listing-urls-discovered">
-              Listing URLs: <strong>{session.listingUrlsDiscovered ?? session.jobsDiscovered}</strong>
-            </span>
             <span className="muted-inline" data-testid="jobs-discovered">
               Jobs Discovered: <strong>{session.jobsDiscovered}</strong>
             </span>
@@ -467,44 +500,100 @@ export function CareerScannerSection() {
               Jobs Retained: <strong>{session.jobsRetained}</strong>
             </span>
             <span className="muted-inline" data-testid="descriptions-extracted">
-              Descriptions Extracted: <strong>{session.descriptionsExtracted ?? 0}</strong>
+              Complete Descriptions: <strong>{session.descriptionsExtracted ?? 0}</strong>
             </span>
-            <span className="muted-inline" data-testid="incomplete-descriptions">
-              Incomplete Descriptions: <strong>{session.incompleteDescriptions ?? 0}</strong>
+            <span className="muted-inline" data-testid="listing-summaries-extracted">
+              Listing Summaries: <strong>{session.listingSummariesExtracted ?? 0}</strong>
             </span>
             <span className="muted-inline" data-testid="duplicates-count">
-              Duplicates: <strong>{session.duplicateCount}</strong>
-            </span>
-            <span className="muted-inline" data-testid="failed-requests">
-              Failed Requests: <strong>{session.failedRequestCount}</strong>
-            </span>
-            <span className="muted-inline" data-testid="pages-inspected">
-              Pages / Sitemaps: <strong>{session.pagesOrSitemapsInspected ?? 0}</strong>
+              Duplicates Removed: <strong>{session.duplicateCount}</strong>
             </span>
           </div>
-          {session.discoveryMethod && (
-            <p className="muted-inline" data-testid="discovery-method">
-              Discovery Method: <strong>{session.discoveryMethod}</strong>
-              {session.paginationProgress ? ` | Pagination: ${session.paginationProgress}` : ''}
-              {typeof session.matchedJobsCount === 'number'
-                ? ` | Phase 3 Matches: ${session.matchedJobsCount}`
-                : ''}
-            </p>
-          )}
-          <p className="muted-inline" data-testid="last-activity">
-            Completeness: <strong>{session.completenessStatus}</strong> | Last Activity:{' '}
-            {session.lastActivityAt ?? session.updatedAt}
-          </p>
-          {session.sourcesAttempted.length > 0 && (
-            <p className="muted-inline">
-              Source: {session.sourcesAttempted.join(', ')} (robots: {session.robotsStatus})
-            </p>
-          )}
+
           {session.stopReason && (
             <p className="banner banner-warn" role="status">
               {session.stopReason}
             </p>
           )}
+
+          <details className="evidence-details" data-testid="scanner-diagnostics">
+            <summary>Diagnostic details</summary>
+            <div className="two-col-inputs">
+              <span className="muted-inline" data-testid="listing-urls-discovered">
+                Listing URLs: <strong>{session.listingUrlsDiscovered ?? session.jobsDiscovered}</strong>
+              </span>
+              <span className="muted-inline" data-testid="incomplete-descriptions">
+                Incomplete Descriptions: <strong>{session.incompleteDescriptions ?? 0}</strong>
+              </span>
+              <span className="muted-inline" data-testid="failed-requests">
+                Failed Requests: <strong>{session.failedRequestCount}</strong>
+              </span>
+              <span className="muted-inline" data-testid="pages-inspected">
+                Pages / Sitemaps: <strong>{session.pagesOrSitemapsInspected ?? 0}</strong>
+              </span>
+            </div>
+            {session.discoveryMethod && (
+              <p className="muted-inline" data-testid="discovery-method">
+                Discovery Method: <strong>{session.discoveryMethod}</strong>
+                {session.paginationProgress ? ` | Pagination: ${session.paginationProgress}` : ''}
+                {typeof session.matchedJobsCount === 'number'
+                  ? ` | Phase 3 Matches: ${session.matchedJobsCount}`
+                  : ''}
+              </p>
+            )}
+            <p className="muted-inline" data-testid="last-activity">
+              Completeness: <strong>{session.completenessStatus}</strong>
+              {session.completionOutcome ? ` (${session.completionOutcome})` : ''} | Last Activity:{' '}
+              {session.lastActivityAt ?? session.updatedAt}
+            </p>
+            {session.sourcesAttempted.length > 0 && (
+              <p className="muted-inline">
+                Source: {session.sourcesAttempted.join(', ')} (robots: {session.robotsStatus})
+              </p>
+            )}
+            {session.diagnosticSummary && (
+              <p className="muted-inline">{session.diagnosticSummary}</p>
+            )}
+            {session.domDiagnostics && (
+              <div className="muted-inline" data-testid="dom-diagnostics-details">
+                <p>
+                  DOM Ready: <strong>{session.domDiagnostics.readyState}</strong> | Cards:{' '}
+                  <strong>{session.domDiagnostics.visibleCardCandidates}</strong> | Selectors:{' '}
+                  <strong>{session.domDiagnostics.selectorMatches}</strong> | Accepted:{' '}
+                  <strong>{session.domDiagnostics.acceptedCount}</strong> | Wait:{' '}
+                  <strong>{session.domDiagnostics.waitCyclesMs}ms</strong> (DOM changes:{' '}
+                  <strong>{session.domDiagnostics.domChangesObserved}</strong>)
+                </p>
+                <p>
+                  Pagination Controls: <strong>{session.domDiagnostics.paginationControlCount}</strong> | Loading:{' '}
+                  <strong>{session.domDiagnostics.pageAppearsLoading ? 'yes' : 'no'}</strong> | Empty:{' '}
+                  <strong>{session.domDiagnostics.pageAppearsEmpty ? 'yes' : 'no'}</strong>
+                  {Object.keys(session.domDiagnostics.rejectedByReason).length > 0
+                    ? ` | Rejected: ${Object.entries(session.domDiagnostics.rejectedByReason)
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join(', ')}`
+                    : ''}
+                </p>
+                {session.domDiagnostics.rejectionSamples &&
+                  session.domDiagnostics.rejectionSamples.length > 0 && (
+                    <p data-testid="dom-rejection-samples">
+                      Samples:{' '}
+                      {session.domDiagnostics.rejectionSamples
+                        .map((s) => `[${s.reason}] <${s.tag}${s.classes ? `.${s.classes.split(' ').join('.')}` : ''}> "${s.textPreview}"`)
+                        .join(' ; ')}
+                    </p>
+                  )}
+              </div>
+            )}
+            {session.failedRequestSamples && session.failedRequestSamples.length > 0 && (
+              <p className="muted-inline" data-testid="failed-request-samples">
+                Failed Request Samples:{' '}
+                {session.failedRequestSamples
+                  .map((f) => `${f.url} (${f.status ?? 'network'}: ${f.errorMessage})`)
+                  .join(' ; ')}
+              </p>
+            )}
+          </details>
         </div>
       )}
     </section>

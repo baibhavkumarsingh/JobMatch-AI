@@ -45,7 +45,7 @@ describe('Phase 5 Generic Scan Lifecycle, Storage Migration v4 & Security', () =
     createdDbs.push(db);
     await db.open();
     expect(db.verno).toBe(DATABASE_VERSION);
-    expect(DATABASE_VERSION).toBe(7);
+    expect(DATABASE_VERSION).toBe(8);
     expect((await readSystemMetadata('schema_initialized_at', db))?.value).toBe(
       '2026-12-17T08:00:00.000Z',
     );

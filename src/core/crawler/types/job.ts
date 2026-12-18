@@ -20,6 +20,14 @@ export type JobEmploymentType =
 
 export type JobCompletenessStatus = 'complete' | 'partial';
 
+export type JobDescriptionCompleteness =
+  | 'complete'
+  | 'partial'
+  | 'listing_summary'
+  | 'unavailable';
+
+export type JobUrlKind = 'job_detail' | 'listing_page_fallback';
+
 export interface DiscoveredJobRecord {
   id: string;
   scanId: string;
@@ -40,6 +48,8 @@ export interface DiscoveredJobRecord {
   firstDiscoveredAt: string;
   lastSeenAt: string;
   completenessStatus: JobCompletenessStatus;
+  descriptionCompleteness?: JobDescriptionCompleteness;
+  urlKind?: JobUrlKind;
   retainedAfterFilter: boolean;
   filterExclusionReasons: string[];
   discoveryMethod?: DiscoveryMethod;

@@ -164,11 +164,14 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
       throw new Error(`[${label}] Expected 'System Ready', got '${overallText}'. Body:\n${bodyText}`);
     }
 
-    // 1 overall badge + 3 component badges = 4
+    // Navigate to Settings & System Health to verify all 4 healthy badges & re-run health check
+    await page.getByRole('button', { name: 'Settings & System Health' }).click();
+
+    // Sidebar overall badge + Settings overall badge + 3 component badges = 5
     const connectedCount = await page.locator('.badge-healthy').count();
-    if (connectedCount !== 4) {
+    if (connectedCount !== 5) {
       const bodyText = await page.locator('main').innerText();
-      throw new Error(`[${label}] Expected 4 healthy badges, found ${connectedCount}.\n${bodyText}`);
+      throw new Error(`[${label}] Expected 5 healthy badges, found ${connectedCount}.\n${bodyText}`);
     }
 
     // Verify manual re-trigger via Run Health Check button
@@ -194,7 +197,8 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
       );
     }
 
-    // Phase 2 E2E: Upload real PDF -> Offscreen pdfjs-dist worker parse -> Review -> Save -> Reload -> Delete
+    // Phase 2 E2E: Navigate to My Resume -> Upload real PDF -> Offscreen pdfjs-dist worker parse -> Review -> Save
+    await page.getByRole('button', { name: 'My Resume' }).click();
     const fileInput = page.getByLabel('Choose resume file');
     await fileInput.setInputFiles({
       name: 'e2e_resume.pdf',
@@ -215,7 +219,9 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     await page.getByRole('button', { name: 'Confirm & Save Profile' }).click();
     await page.getByText('Saved Candidate Profile').waitFor({ state: 'visible', timeout: 10000 });
 
-    // Phase 3 E2E: Refresh stored profile in Matching Test Workbench and evaluate Sample Junior Backend
+    // Phase 3 E2E: Open Settings -> Advanced / Developer Tools -> Refresh stored profile & evaluate Sample Junior Backend
+    await page.getByRole('button', { name: 'Settings & System Health' }).click();
+    await page.getByText('Advanced / Developer Tools — Matching Test Workbench').click();
     await page.getByRole('button', { name: 'Refresh Profile' }).click();
     await page.getByRole('button', { name: 'Load Sample: Junior Backend' }).click();
     await page.getByRole('button', { name: 'Run Match Evaluation' }).click();
@@ -225,7 +231,8 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
       throw new Error(`[${label}] Expected Phase 3 E2E category 'Strong Match', got '${e2eCategory}'`);
     }
 
-    // Phase 4 E2E: Career Scanner ATS detection & least-privilege permission status check
+    // Phase 4 & 5 E2E: Navigate to Find Jobs -> Career Scanner ATS & Generic portal URL detection
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByLabel('Career Portal URL').fill('https://boards.greenhouse.io/vaulttec');
     await page.waitForFunction(
       () =>
@@ -255,8 +262,8 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
       );
     }
 
-    // Phase 6 & 6.1 E2E: Seed realistic discovered jobs + scan history into IndexedDB v6, then exercise
-    // real Comparison, Detailed Job View, 8-status Application Tracking, Saved Job Persistence & Scan History removal!
+    // Phase 6 & 6.1 E2E: Seed realistic discovered jobs + scan history into IndexedDB, then exercise Overview, Find Jobs, Saved, Applications, Comparison, Detail & Scan History
+    await page.getByRole('button', { name: 'Overview' }).click();
     await page.getByTestId('dashboard-kpi-grid').waitFor({ state: 'visible', timeout: 5000 });
     await page.evaluate(async () => {
       await new Promise((resolve, reject) => {
@@ -442,6 +449,9 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
       { timeout: 10000 },
     );
 
+    // Navigate to Find Jobs for Results, Malicious URL check, Saving & Tracking
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
+
     // Phase 8 E2E: Verify malicious URL rejection across Results and Detail View
     const badUrlCard = page.getByTestId('job-card-e2e-job-malicious');
     await badUrlCard.getByText('Invalid job link').waitFor({ state: 'visible', timeout: 5000 });
@@ -467,13 +477,12 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     await card1.getByRole('button', { name: 'Save Job' }).click();
     await card2.getByRole('button', { name: 'Save Job' }).click();
     await page.waitForFunction(
-      () => document.querySelector('[data-testid="kpi-saved-jobs"]')?.textContent?.includes('2'),
+      () => document.body.innerText.includes('Saved Jobs') && document.querySelector('[aria-label="Saved Jobs (2)"]'),
       { timeout: 5000 },
     );
 
-    // Start Application Tracking on job 1 -> go to Applications view -> transition Preparing -> Applied -> Interview
+    // Start Application Tracking on job 1 -> automatically routes to Applications -> transition Applied -> Interview
     await card1.getByRole('button', { name: 'Track Application' }).click();
-    await page.getByRole('button', { name: /Applications \(1\)/ }).click();
     const appCard = page.getByTestId('application-card-e2e-job-1');
     await appCard.waitFor({ state: 'visible', timeout: 5000 });
     await appCard.getByLabel('Application Status').selectOption('applied');
@@ -483,7 +492,7 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     await appCard.getByRole('button', { name: 'Save Tracking Details' }).click();
 
     // Verify Real Comparison Workflow (select 2 jobs -> open Compare -> table renders -> remove 1 -> placeholder returns)
-    await page.getByRole('button', { name: 'All' }).click();
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByTestId('job-card-e2e-job-1').getByRole('button', { name: 'Compare' }).click();
     await page.getByTestId('job-card-e2e-job-3').getByRole('button', { name: 'Compare' }).click();
     await page.getByRole('button', { name: 'Open Compare (2)' }).click();
@@ -495,7 +504,7 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     await page.getByTestId('comparison-placeholder').waitFor({ state: 'visible', timeout: 5000 });
 
     // Verify Detailed Job View
-    await page.getByRole('button', { name: 'All' }).click();
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByTestId('job-card-e2e-job-1').getByRole('button', { name: 'View Details' }).click();
     await page.getByTestId('job-detail-view').waitFor({ state: 'visible', timeout: 5000 });
     await page.getByTestId('detail-formula-summary').waitFor({ state: 'visible', timeout: 5000 });
@@ -509,13 +518,14 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     await page.getByLabel('Skills to Avoid').fill('Kubernetes');
     await page.getByRole('button', { name: 'Save Preferences' }).click();
     await page.getByTestId('preferences-feedback').waitFor({ state: 'visible', timeout: 5000 });
-    await page.getByRole('button', { name: 'All' }).click();
+    await page.getByRole('button', { name: 'Overview' }).click();
     await page.getByTestId('stale-evaluations-banner').waitFor({ state: 'visible', timeout: 5000 });
     await page.getByRole('button', { name: 'Recalculate Local Matches' }).click();
     await page.waitForFunction(
       () => !document.querySelector('[data-testid="stale-evaluations-banner"]'),
       { timeout: 10000 },
     );
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     const prefText1 = await page
       .getByTestId('job-card-e2e-job-1')
       .getByTestId('card-preference-alignment')
@@ -525,6 +535,7 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     }
 
     // Phase 7 E2E: Editing saved resume marks evaluations stale -> local recalculation clears stale banner
+    await page.getByRole('button', { name: 'My Resume' }).click();
     await page.getByLabel('Full Name').fill('Ananya Verma E2E');
     await page.getByRole('button', { name: 'Save Changes' }).click();
     await page.getByText('Profile changes saved locally in IndexedDB.').waitFor({
@@ -539,6 +550,7 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     );
 
     // Phase 8 E2E: ErrorBoundary fault isolation and recovery without losing workspace data
+    await page.getByRole('button', { name: 'Overview' }).click();
     allowExpectedBoundaryError = true;
     await page.evaluate(async () => {
       await new Promise((resolve, reject) => {
@@ -613,19 +625,20 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
       { timeout: 5000 },
     );
 
-    // Reload Side Panel and confirm IndexedDB v7 persistence (Edited Profile + Preferences + 2 Saved Jobs + Application Tracking + Remaining Scan)
+    // Reload Side Panel and confirm IndexedDB v7 persistence (Overview KPIs + Edited Profile + Preferences + 2 Saved Jobs + Application Tracking + Remaining Scan)
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.getByText('Saved Candidate Profile').waitFor({ state: 'visible', timeout: 10000 });
-    const reloadedName = await page.getByLabel('Full Name').inputValue();
-    if (reloadedName !== 'Ananya Verma E2E') {
-      throw new Error(`[${label}] Reloaded Full Name mismatch: '${reloadedName}'`);
-    }
     await page.waitForFunction(
       () =>
         document.querySelector('[data-testid="kpi-saved-jobs"]')?.textContent?.includes('2') &&
         document.querySelector('[data-testid="kpi-submitted-apps"]')?.textContent?.includes('1'),
       { timeout: 10000 },
     );
+    await page.getByRole('button', { name: 'My Resume' }).click();
+    await page.getByText('Saved Candidate Profile').waitFor({ state: 'visible', timeout: 10000 });
+    const reloadedName = await page.getByLabel('Full Name').inputValue();
+    if (reloadedName !== 'Ananya Verma E2E') {
+      throw new Error(`[${label}] Reloaded Full Name mismatch: '${reloadedName}'`);
+    }
     await page.getByRole('button', { name: 'Preferences', exact: true }).click();
     const reloadedPrefCountry = await page.getByLabel('Preferred Countries').inputValue();
     const reloadedPrefAvoid = await page.getByLabel('Skills to Avoid').inputValue();
@@ -640,9 +653,9 @@ async function verifyBundleInChromium({ label, distDir, userDataDir, executableP
     if (persistedNotes !== 'E2E interview prep note') {
       throw new Error(`[${label}] Reloaded application notes mismatch: '${persistedNotes}'`);
     }
-    await page.getByRole('button', { name: 'All' }).click();
 
-    // Clean delete profile
+    // Clean delete profile in My Resume
+    await page.getByRole('button', { name: 'My Resume' }).click();
     await page.getByRole('button', { name: 'Delete Profile' }).click();
     await page.getByText('Stored candidate profile and resume data deleted locally.').waitFor({
       state: 'visible',

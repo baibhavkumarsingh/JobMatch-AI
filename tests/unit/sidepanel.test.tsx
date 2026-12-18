@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../entrypoints/sidepanel/App';
 import * as transport from '../../src/core/messaging/transport';
@@ -37,6 +37,7 @@ describe('Side Panel UI Health Diagnostics', () => {
     await waitFor(() => {
       expect(screen.getByTestId('overall-status')).toHaveTextContent('System Ready');
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Settings & System Health' }));
     expect(screen.getByText(/All local contexts healthy/i)).toBeInTheDocument();
   });
 
@@ -65,6 +66,7 @@ describe('Side Panel UI Health Diagnostics', () => {
     await waitFor(() => {
       expect(screen.getByTestId('overall-status')).toHaveTextContent('Error Detected');
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Settings & System Health' }));
     expect(screen.getByRole('status')).toHaveTextContent(/\[TIMEOUT\]/);
   });
 
@@ -101,6 +103,7 @@ describe('Side Panel UI Health Diagnostics', () => {
     await waitFor(() => {
       expect(screen.getByTestId('overall-status')).toHaveTextContent('Error Detected');
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Settings & System Health' }));
     expect(screen.getByRole('status')).toHaveTextContent(/QuotaExceededError/);
   });
 });

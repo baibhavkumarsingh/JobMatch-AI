@@ -256,6 +256,7 @@ export function createBackgroundMessageRouter(deps: BackgroundRouterDeps) {
           hasPermission: rawMessage.hasPermission,
           tabId: rawMessage.tabId,
           allowGeneric: rawMessage.allowGeneric,
+          waitForCompletion: false,
         });
         if (!res.ok) {
           return createErrorResult<never>(
@@ -276,7 +277,9 @@ export function createBackgroundMessageRouter(deps: BackgroundRouterDeps) {
       }
 
       case 'RESUME_SCAN': {
-        const res = await orchestrator.resumeScan(rawMessage.scanId);
+        const res = await orchestrator.resumeScan(rawMessage.scanId, {
+          waitForCompletion: false,
+        });
         if (!res.ok) {
           return createErrorResult<never>('SCAN_ERROR', res.message, 'background');
         }

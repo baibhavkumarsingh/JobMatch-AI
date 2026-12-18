@@ -1,6 +1,10 @@
 import Dexie, { type DexieOptions, type EntityTable } from 'dexie';
 import type { DiscoveredJobRecord } from '../core/crawler/types/job';
-import type { ScanSessionRecord } from '../core/crawler/types/scan';
+import type {
+  CrawlRejectionRecord,
+  CrawlTaskRecord,
+  ScanSessionRecord,
+} from '../core/crawler/types/scan';
 import type { CandidatePreferencesRecord } from '../core/matching/types/matching';
 import type {
   ApplicationRecord,
@@ -25,6 +29,7 @@ import {
   SCHEMA_V5_STORES,
   SCHEMA_V6_STORES,
   SCHEMA_V7_STORES,
+  SCHEMA_V8_STORES,
   type SystemMetadataRecord,
 } from './schema';
 
@@ -41,6 +46,8 @@ export class JobMatchDatabase extends Dexie {
   applicationRecords!: EntityTable<ApplicationRecord, 'jobId'>;
   candidatePreferences!: EntityTable<CandidatePreferencesRecord, 'id'>;
   jobEvaluations!: EntityTable<StoredJobEvaluationRecord, 'jobId'>;
+  crawlQueue!: EntityTable<CrawlTaskRecord, 'taskId'>;
+  rejectionRecords!: EntityTable<CrawlRejectionRecord, 'id'>;
 
   constructor(options?: DexieOptions, dbName: string = DATABASE_NAME) {
     super(dbName, options);
@@ -107,12 +114,24 @@ export class JobMatchDatabase extends Dexie {
         });
       });
 
-    this.version(DATABASE_VERSION)
+    this.version(7)
       .stores(SCHEMA_V7_STORES)
       .upgrade(async (tx) => {
         const now = new Date().toISOString();
         await tx.table('systemMetadata').put({
           key: 'schema_v7_migrated_at',
+          value: now,
+          updatedAt: now,
+          schemaVersion: 7,
+        });
+      });
+
+    this.version(DATABASE_VERSION)
+      .stores(SCHEMA_V8_STORES)
+      .upgrade(async (tx) => {
+        const now = new Date().toISOString();
+        await tx.table('systemMetadata').put({
+          key: 'schema_v8_migrated_at',
           value: now,
           updatedAt: now,
           schemaVersion: DATABASE_VERSION,

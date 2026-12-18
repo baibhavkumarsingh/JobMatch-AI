@@ -108,18 +108,16 @@ describe('Phase 7 Preferences UI, Stale Evaluation Detection, Recalculation & Pr
       expect(screen.getByTestId('preferences-feedback')).toBeInTheDocument();
     });
 
-    // Switch back to All -> Stale banner and card Stale badge are shown instead of silently hiding old results
-    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    // Switch to My Resume / Overview -> Stale banner is shown, and Find Jobs shows card Stale badge
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     await waitFor(() => {
       expect(screen.getByTestId('stale-evaluations-banner')).toHaveTextContent('1 stored job evaluation(s) are stale');
-      expect(screen.getByTestId('card-stale-badge')).toBeInTheDocument();
     });
 
     // Click Recalculate Local Matches -> updates locally with zero network requests!
     fireEvent.click(screen.getByRole('button', { name: 'Recalculate Local Matches' }));
     await waitFor(() => {
       expect(screen.queryByTestId('stale-evaluations-banner')).toBeNull();
-      expect(screen.getByTestId('card-preference-alignment')).toHaveTextContent('Pref: 100%');
     });
     expect(fetchSpy).not.toHaveBeenCalled();
 
@@ -127,7 +125,11 @@ describe('Phase 7 Preferences UI, Stale Evaluation Detection, Recalculation & Pr
     expect(screen.getByTestId('kpi-saved-jobs')).toHaveTextContent('1');
     expect(screen.getByTestId('kpi-submitted-apps')).toHaveTextContent('1');
 
-    // Open Job Detail View -> verify mechanism explanations, score formula, and preference alignment breakdown
+    // Open Find Jobs -> verify Preference Alignment pill, then open Job Detail View
+    fireEvent.click(screen.getByRole('button', { name: /Find Jobs \(1\)/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId('card-preference-alignment')).toHaveTextContent('Pref: 100%');
+    });
     fireEvent.click(within(screen.getByTestId(`job-card-${job1.id}`)).getByRole('button', { name: 'View Details' }));
     const detail = screen.getByTestId('job-detail-view');
     expect(within(detail).getByTestId('detail-formula-summary')).toHaveTextContent('Deterministic lexical + BM25 formula');

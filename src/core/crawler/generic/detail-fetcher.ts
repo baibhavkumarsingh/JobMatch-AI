@@ -9,6 +9,7 @@ import {
 } from '../types/generic';
 import type { DiscoveredJobRecord } from '../types/job';
 import { extractStructuredJobDetails } from './jd-extractor';
+import { hasVacancyDescriptionSignals } from './job-vacancy-validator';
 import { parseJobPostingJsonLd } from './jsonld-parser';
 
 export interface DetailFetchResult {
@@ -17,6 +18,8 @@ export interface DetailFetchResult {
   details: ExtractedJobDetails | null;
   errorMessage: string | null;
   blockedCategory?: 'blocked' | 'incomplete';
+  httpStatus?: number | null;
+  retryCount?: number;
 }
 
 function extractRawJsonLdAndTitleFromHtml(html: string): {
@@ -147,6 +150,8 @@ export async function fetchAndExtractJobDetail(options: {
           job: options.candidateJob,
           details: null,
           errorMessage: 'Detail page returned HTTP 404 (listing may have expired).',
+          httpStatus: response.status,
+          retryCount: 0,
         };
       }
       return {
@@ -155,6 +160,8 @@ export async function fetchAndExtractJobDetail(options: {
         details: null,
         errorMessage: stop.reason,
         blockedCategory: stop.category === 'blocked' ? 'blocked' : 'incomplete',
+        httpStatus: response.status,
+        retryCount: 0,
       };
     }
     return {
@@ -162,6 +169,8 @@ export async function fetchAndExtractJobDetail(options: {
       job: options.candidateJob,
       details: null,
       errorMessage: `HTTP ${response.status} while fetching job detail page.`,
+      httpStatus: response.status,
+      retryCount: 0,
     };
   }
 
@@ -269,6 +278,14 @@ export async function fetchAndExtractJobDetail(options: {
     nowIso: options.nowIso,
   });
 
+  const hasJdSignals =
+    Boolean(primaryLd) || hasVacancyDescriptionSignals(details, updatedJob.description);
+
+  const computedCompleteness =
+    !hasJdSignals && updatedJob.completenessStatus === 'complete'
+      ? 'partial'
+      : updatedJob.completenessStatus;
+
   // Never overwrite a previously complete description with an empty/incomplete one
   const finalJob: DiscoveredJobRecord = {
     ...updatedJob,
@@ -277,9 +294,13 @@ export async function fetchAndExtractJobDetail(options: {
     description:
       updatedJob.description ?? options.candidateJob.description,
     completenessStatus:
-      options.candidateJob.completenessStatus === 'complete' && updatedJob.completenessStatus === 'partial'
+      options.candidateJob.completenessStatus === 'complete' && computedCompleteness === 'partial'
         ? 'complete'
-        : updatedJob.completenessStatus,
+        : computedCompleteness,
+    sourceMetadata: {
+      ...updatedJob.sourceMetadata,
+      ...(!hasJdSignals ? { descriptionIntegrity: 'non_jd_company_or_marketing_copy' } : {}),
+    },
     extractedDetails: details,
   };
 

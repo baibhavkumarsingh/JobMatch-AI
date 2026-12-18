@@ -244,10 +244,8 @@ async function main() {
       { timeout: 15000 },
     );
 
-    // Enable Wide View for crisp 1280x800 store screenshots
-    await page.getByRole('button', { name: 'Wide View' }).click();
-
-    // Parse & save real PDF resume locally
+    // Navigate to My Resume and parse/save real PDF resume locally
+    await page.getByRole('button', { name: 'My Resume' }).click();
     await page.getByLabel('Choose resume file').setInputFiles({
       name: 'Ananya_Verma_Resume.pdf',
       mimeType: 'application/pdf',
@@ -393,6 +391,7 @@ async function main() {
       });
     });
 
+    await page.getByRole('button', { name: 'Overview' }).click();
     await page.getByRole('button', { name: 'Refresh Dashboard' }).click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="kpi-total-jobs"]')?.textContent?.includes('3'),
@@ -405,14 +404,15 @@ async function main() {
     await page.getByLabel('Skills to Avoid').fill('Kubernetes');
     await page.getByRole('button', { name: 'Save Preferences' }).click();
     await page.getByTestId('preferences-feedback').waitFor({ state: 'visible', timeout: 5000 });
-    await page.getByRole('button', { name: 'All' }).click();
+    await page.getByRole('button', { name: 'Overview' }).click();
     await page.getByRole('button', { name: 'Recalculate Local Matches' }).click();
     await page.waitForFunction(
       () => !document.querySelector('[data-testid="stale-evaluations-banner"]'),
       { timeout: 10000 },
     );
 
-    // Save two jobs & track one application
+    // Save two jobs & track one application in Find Jobs
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByTestId('job-card-showcase-job-1').getByRole('button', { name: 'Save Job' }).click();
     await page.getByTestId('job-card-showcase-job-2').getByRole('button', { name: 'Save Job' }).click();
     await page.getByTestId('job-card-showcase-job-1').getByRole('button', { name: 'Track Application' }).click();
@@ -424,21 +424,13 @@ async function main() {
     await appCard.getByRole('button', { name: 'Save Tracking Details' }).click();
 
     // 1. Overview Dashboard
-    await page.getByRole('button', { name: 'All' }).click();
-    await page.getByTestId('dashboard-kpi-grid').scrollIntoViewIfNeeded();
+    await page.getByRole('button', { name: 'Overview' }).click();
+    await page.getByTestId('dashboard-kpi-grid').waitFor({ state: 'visible', timeout: 5000 });
     await page.evaluate(() => window.scrollTo(0, 0));
     await capture24BitScreenshot(page, '01-sidepanel-overview-dashboard.png');
 
-    const scrollToNavTop = () =>
-      page.evaluate(() => {
-        const nav = document.querySelector('.nav-filter-bar');
-        if (nav) {
-          window.scrollTo(0, nav.getBoundingClientRect().top + window.scrollY - 12);
-        }
-      });
-
     // 2. Resume Profile & Skill Evidence Ledger
-    await page.getByRole('button', { name: 'Resume', exact: true }).click();
+    await page.getByRole('button', { name: 'My Resume' }).click();
     await page.getByText('Skill Evidence Ledger').scrollIntoViewIfNeeded();
     await page.evaluate(() => {
       const ledger = Array.from(document.querySelectorAll('h2')).find((el) =>
@@ -450,8 +442,8 @@ async function main() {
     });
     await capture24BitScreenshot(page, '02-resume-profile-skill-ledger.png');
 
-    // 3. Ranked Job Results & Matching Explanations
-    await page.getByRole('button', { name: /Results \(/ }).click();
+    // 3. Find Jobs — Ranked Job Results & Matching Explanations
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByTestId('job-card-showcase-job-1').waitFor({ state: 'visible', timeout: 5000 });
     await page.evaluate(() => {
       const card = document.querySelector('[data-testid="job-card-showcase-job-1"]');
@@ -463,33 +455,28 @@ async function main() {
 
     // 4. Candidate Preferences
     await page.getByRole('button', { name: 'Preferences', exact: true }).click();
-    await scrollToNavTop();
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture24BitScreenshot(page, '04-candidate-preferences.png');
 
-    // 5. Saved Jobs & Application Tracking
+    // 5. Application Tracking
     await page.getByRole('button', { name: /Applications \(/ }).click();
-    await scrollToNavTop();
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture24BitScreenshot(page, '05-application-tracking.png');
 
     // 6. Side-by-Side Comparison
-    await page.getByRole('button', { name: /Results \(/ }).click();
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByTestId('job-card-showcase-job-1').getByRole('button', { name: 'Compare' }).click();
     await page.getByTestId('job-card-showcase-job-2').getByRole('button', { name: 'Compare' }).click();
     await page.getByRole('button', { name: 'Open Compare (2)' }).click();
     await page.getByTestId('comparison-table-wrap').waitFor({ state: 'visible', timeout: 5000 });
-    await scrollToNavTop();
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture24BitScreenshot(page, '06-job-comparison.png');
 
     // 7. Detailed Job View
-    await page.getByRole('button', { name: /Results \(/ }).click();
+    await page.getByRole('button', { name: /^Find Jobs \(\d+\)$/ }).click();
     await page.getByTestId('job-card-showcase-job-1').getByRole('button', { name: 'View Details' }).click();
     await page.getByTestId('job-detail-view').waitFor({ state: 'visible', timeout: 5000 });
-    await page.evaluate(() => {
-      const detail = document.querySelector('[data-testid="job-detail-view"]');
-      if (detail) {
-        window.scrollTo(0, detail.getBoundingClientRect().top + window.scrollY - 12);
-      }
-    });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture24BitScreenshot(page, '07-job-detail-view.png');
   } finally {
     await context.close();

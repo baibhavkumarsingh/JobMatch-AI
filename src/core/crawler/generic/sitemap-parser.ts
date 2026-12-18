@@ -1,4 +1,5 @@
 import { canonicalizeJobUrl } from '../normalization/normalize-job';
+import { parseRobotsTxtForPath } from '../safety/robots-policy';
 import type { FetchLike } from '../types/adapter';
 import { DEFAULT_SITEMAP_LIMITS, type SitemapDiscoveryLimits } from '../types/generic';
 
@@ -22,7 +23,10 @@ const JOB_URL_POSITIVE_PATTERNS: ReadonlyArray<[RegExp, number]> = [
 ];
 
 const JOB_URL_NEGATIVE_PATTERNS: ReadonlyArray<RegExp> = [
-  /\/(blog|news|press|articles|events|privacy|terms|legal|cookie|login|signin|signup|register|contact|about-us|team|investors)\b/i,
+  /\/(blog|news|press|articles|events|privacy|terms|legal|cookie|login|signin|signup|register|contact|about|about-us|team|investors|ats|faq)\b/i,
+  /\/(?:sitemap(?:[_-][a-z0-9-]+)?(?:\.xml)?|jobs-sitemap\.xml)\/?$/i,
+  /^\/(?:companies|company|startups|organizations)\/[^/]+(?:\/jobs)?\/?$/i,
+  /\/jobs\/(?:in|at|remote|category|tag|role|location|skill)\/|\/jobs\/ats\/?$|\/jobs\/[a-z0-9-]+-jobs(?:-at-[a-z0-9-]+)?\/?$/i,
   /\.(pdf|png|jpe?g|gif|svg|css|js|xml|zip)$/i,
 ];
 
@@ -89,10 +93,14 @@ export function parseSitemapXml(xmlText: string, portalOrigin: string): ParsedSi
   }
 
   const rootTag = doc.documentElement?.localName?.toLowerCase();
-  if (rootTag === 'sitemapindex') {
-    const locs = Array.from(doc.getElementsByTagName('loc'))
+  const extractLocs = (): string[] =>
+    Array.from(doc.getElementsByTagName('*'))
+      .filter((el) => (el.localName ?? el.tagName.split(':').pop() ?? '').toLowerCase() === 'loc')
       .map((el) => el.textContent?.trim() ?? '')
       .filter(Boolean);
+
+  if (rootTag === 'sitemapindex') {
+    const locs = extractLocs();
 
     const childSitemaps: string[] = [];
     for (const loc of locs) {
@@ -109,9 +117,7 @@ export function parseSitemapXml(xmlText: string, portalOrigin: string): ParsedSi
   }
 
   if (rootTag === 'urlset') {
-    const locs = Array.from(doc.getElementsByTagName('loc'))
-      .map((el) => el.textContent?.trim() ?? '')
-      .filter(Boolean);
+    const locs = extractLocs();
 
     const urls: string[] = [];
     for (const loc of locs) {
@@ -144,6 +150,7 @@ export interface SitemapDiscoveryResult {
  */
 export async function discoverJobUrlsFromSitemaps(options: {
   portalOrigin: string;
+  portalUrl?: string;
   robotsTxt?: string | null;
   fetchFn: FetchLike;
   limits?: Partial<SitemapDiscoveryLimits>;
@@ -158,6 +165,17 @@ export async function discoverJobUrlsFromSitemaps(options: {
       : [],
   );
   if (initialSeeds.size === 0) {
+    if (options.portalUrl) {
+      try {
+        const parsedPortal = new URL(options.portalUrl);
+        const trimmedPath = parsedPortal.pathname.replace(/\/+$/, '');
+        if (parsedPortal.origin === options.portalOrigin && trimmedPath.length > 0) {
+          initialSeeds.add(`${options.portalOrigin}${trimmedPath}/sitemap.xml`);
+        }
+      } catch {
+        // Ignore invalid portalUrl
+      }
+    }
     initialSeeds.add(`${options.portalOrigin}/sitemap.xml`);
     initialSeeds.add(`${options.portalOrigin}/jobs-sitemap.xml`);
   }
@@ -202,6 +220,19 @@ export async function discoverJobUrlsFromSitemaps(options: {
     }
     visitedSitemaps.add(next.url);
 
+    if (options.robotsTxt) {
+      try {
+        const sitemapPath = new URL(next.url).pathname || '/';
+        const robotsCheck = parseRobotsTxtForPath(options.robotsTxt, sitemapPath);
+        if (robotsCheck.status === 'disallowed') {
+          warnings.push(`Skipped sitemap disallowed by robots.txt (${next.url}).`);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+
     let res: Response;
     try {
       res = await options.fetchFn(next.url, { credentials: 'omit' });
@@ -209,7 +240,24 @@ export async function discoverJobUrlsFromSitemaps(options: {
       continue;
     }
 
+    if (res.url) {
+      try {
+        if (new URL(res.url).origin !== options.portalOrigin) {
+          warnings.push(`Blocked cross-origin sitemap redirect (${next.url} -> ${res.url}).`);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+
     if (!res.ok) {
+      continue;
+    }
+
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+      warnings.push(`Ignored HTML response returned for sitemap (${next.url}).`);
       continue;
     }
 
@@ -221,6 +269,11 @@ export async function discoverJobUrlsFromSitemaps(options: {
     }
 
     const xmlText = await res.text();
+    const trimmedLower = xmlText.trimStart().slice(0, 128).toLowerCase();
+    if (trimmedLower.startsWith('<!doctype html') || trimmedLower.startsWith('<html')) {
+      warnings.push(`Ignored HTML document returned for sitemap (${next.url}).`);
+      continue;
+    }
     if (new TextEncoder().encode(xmlText).byteLength > limits.maxResponseBytes) {
       truncatedByLimits = true;
       warnings.push(`Skipped oversized sitemap body (${next.url}).`);

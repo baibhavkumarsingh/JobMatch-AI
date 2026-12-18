@@ -102,10 +102,18 @@ export function JobDetailView({
             rel="noopener noreferrer"
             className="mini-button link-button"
           >
-            Original Posting ↗
+            {job.urlKind === 'listing_page_fallback'
+              ? 'Open Listing Page ↗'
+              : 'Original Posting ↗'}
           </a>
         )}
       </div>
+
+      {job.urlKind === 'listing_page_fallback' && (
+        <div className="banner banner-warn" role="note" data-testid="detail-listing-url-notice">
+          Direct job-detail URL was not exposed in static card markup; link opens the portal listing page.
+        </div>
+      )}
 
       {isStale && (
         <div className="banner banner-warn field-top-row" role="note" data-testid="detail-stale-banner">
