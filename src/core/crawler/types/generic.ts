@@ -1,4 +1,5 @@
 import type { JobEmploymentType, JobWorkArrangement } from './job';
+import type { StructuredExperienceIntelligence } from '../../matching/extraction/experience-intelligence';
 
 export type DiscoveryMethod =
   | 'ats_api'
@@ -47,6 +48,7 @@ export interface ExtractedJobDetails {
   certifications: ExtractedJdField<string[]>;
   descriptionText: ExtractedJdField<string>;
   applicationDeadline: ExtractedJdField<string>;
+  experienceIntelligence?: StructuredExperienceIntelligence;
 }
 
 export interface JsonLdJobPosting {
@@ -126,6 +128,10 @@ export interface GenericInteractionLimits {
   maxScrollNoGrowthStreak: number;
   maxDetailPagesPerScan: number;
   maxDetailResponseBytes: number;
+  initialDetailBatchSize: number;
+  consumerSliceSize: number;
+  maxPendingDetailBacklog: number;
+  lowPendingDetailWatermark: number;
 }
 
 export const DEFAULT_GENERIC_LIMITS: GenericInteractionLimits = {
@@ -135,6 +141,10 @@ export const DEFAULT_GENERIC_LIMITS: GenericInteractionLimits = {
   maxScrollNoGrowthStreak: 2,
   maxDetailPagesPerScan: 120,
   maxDetailResponseBytes: 2 * 1024 * 1024,
+  initialDetailBatchSize: 30,
+  consumerSliceSize: 10,
+  maxPendingDetailBacklog: 60,
+  lowPendingDetailWatermark: 15,
 };
 
 export interface DomRejectionSample {

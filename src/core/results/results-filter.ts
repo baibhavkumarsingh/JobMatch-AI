@@ -1,4 +1,6 @@
 import type { ScanSessionRecord } from '../crawler/types/scan';
+import { extractStructuredExperience } from '../matching/extraction/experience-intelligence';
+import type { SearchExperienceBand } from '../matching/types/matching';
 import {
   APPLICATION_STATUS_LABELS,
   IN_PROGRESS_APPLICATION_STATUSES,
@@ -11,6 +13,39 @@ import {
   type ResultsFilterCriteria,
   type SavedJobRecord,
 } from './types';
+
+function matchesExperienceBands(
+  item: EvaluatedJobItem,
+  bands: readonly SearchExperienceBand[],
+): boolean {
+  if (bands.length === 0) return true;
+
+  const rawExp = item.experienceRequirementText ?? '';
+  const structured =
+    item.extractedDetails?.experienceIntelligence ??
+    (rawExp ? extractStructuredExperience([rawExp]) : null);
+
+  const minY =
+    structured?.overallMinYears ?? item.extractedDetails?.minimumExperienceYears.value ?? null;
+  const acceptsFresher =
+    structured?.acceptsFresherOrGraduate === true ||
+    item.job.employmentType === 'internship' ||
+    /\b(fresher|fresh\s+graduates?|recent\s+graduates?|new\s+grad(?:uate)?s?|no\s+prior\s+experience|graduate\s+engineer\s+trainee|graduate\s+programme?|campus\s+hiring)\b/i.test(
+      rawExp,
+    );
+
+  return bands.some((band) => {
+    switch (band) {
+      case 'graduate_fresher':
+        // Must have explicit graduate/fresher acceptance and must not require 3+ years overall.
+        return acceptsFresher && (minY === null || minY <= 2);
+      case 'zero_to_two':
+        return (minY !== null && minY <= 2) || (minY === null && acceptsFresher);
+      case 'two_plus':
+        return minY !== null && minY >= 2;
+    }
+  });
+}
 
 function matchesExperienceFilter(
   item: EvaluatedJobItem,
@@ -108,7 +143,12 @@ export function filterEvaluatedJobs(
       }
     }
 
-    if (!matchesExperienceFilter(item, criteria.experienceFilter)) {
+    const bands = criteria.experienceBands ?? [];
+    if (bands.length > 0) {
+      if (!matchesExperienceBands(item, bands)) {
+        return false;
+      }
+    } else if (!matchesExperienceFilter(item, criteria.experienceFilter)) {
       return false;
     }
 

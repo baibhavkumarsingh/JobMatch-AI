@@ -1,5 +1,10 @@
 import { canonicalizeJobUrl, normalizeDiscoveredJob } from '../normalization/normalize-job';
-import { fetchWithRateLimit, type RateLimiterConfig } from '../safety/rate-limiter';
+import {
+  fetchWithRateLimit,
+  RateLimitExhaustedError,
+  type PerOriginRateLimiter,
+  type RateLimiterConfig,
+} from '../safety/rate-limiter';
 import { evaluateHttpStopCondition, PortalBlockedError } from '../safety/stop-conditions';
 import type { FetchLike } from '../types/adapter';
 import {
@@ -7,7 +12,11 @@ import {
   type ExtractedJobDetails,
   type JsonLdJobPosting,
 } from '../types/generic';
-import type { DiscoveredJobRecord } from '../types/job';
+import type {
+  DetailOutcome,
+  DiscoveredJobRecord,
+  RedirectClassification,
+} from '../types/job';
 import { extractStructuredJobDetails } from './jd-extractor';
 import { hasVacancyDescriptionSignals } from './job-vacancy-validator';
 import { parseJobPostingJsonLd } from './jsonld-parser';
@@ -20,6 +29,10 @@ export interface DetailFetchResult {
   blockedCategory?: 'blocked' | 'incomplete';
   httpStatus?: number | null;
   retryCount?: number;
+  detailOutcome?: DetailOutcome;
+  errorCode?: string | null;
+  finalUrl?: string | null;
+  redirectClassification?: RedirectClassification;
 }
 
 function extractRawJsonLdAndTitleFromHtml(html: string): {
@@ -61,6 +74,8 @@ export type ParseDetailHtmlFn = (input: {
   primaryLd: JsonLdJobPosting | null;
 }>;
 
+export const DEFAULT_DETAIL_FETCH_TIMEOUT_MS = 20_000;
+
 /**
  * Fetches and extracts a single publicly accessible detail page within `approvedOrigin`.
  * Rejects cross-origin redirects, oversized responses, unsupported MIME types,
@@ -71,6 +86,9 @@ export async function fetchAndExtractJobDetail(options: {
   approvedOrigin: string;
   fetchFn: FetchLike;
   rateConfig?: Partial<RateLimiterConfig>;
+  rateLimiter?: PerOriginRateLimiter;
+  signal?: AbortSignal;
+  timeoutMs?: number;
   maxResponseBytes?: number;
   nowIso: string;
   parseDetailHtmlFn?: ParseDetailHtmlFn;
@@ -87,6 +105,8 @@ export async function fetchAndExtractJobDetail(options: {
       job: options.candidateJob,
       details: null,
       errorMessage: 'Invalid job detail URL.',
+      detailOutcome: 'request_rejected',
+      errorCode: 'invalid_url',
     };
   }
 
@@ -96,8 +116,31 @@ export async function fetchAndExtractJobDetail(options: {
       job: options.candidateJob,
       details: null,
       errorMessage: `Skipped cross-origin job detail URL (${parsedTarget.origin} != ${options.approvedOrigin}).`,
+      detailOutcome: 'cross_origin_redirect',
+      errorCode: 'cross_origin_target',
     };
   }
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_DETAIL_FETCH_TIMEOUT_MS;
+  const timeoutController = new AbortController();
+  const onParentAbort = () => {
+    timeoutController.abort(options.signal?.reason);
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      timeoutController.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  const timeoutTimer =
+    timeoutMs > 0 && Number.isFinite(timeoutMs)
+      ? setTimeout(() => {
+          const abortErr = new Error(`Job detail request timed out after ${timeoutMs}ms.`);
+          abortErr.name = 'AbortError';
+          timeoutController.abort(abortErr);
+        }, timeoutMs)
+      : null;
 
   let response: Response;
   try {
@@ -106,18 +149,36 @@ export async function fetchAndExtractJobDetail(options: {
       url: targetUrl,
       init: { credentials: 'omit' },
       config: options.rateConfig,
+      rateLimiter: options.rateLimiter,
+      signal: timeoutController.signal,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const isRateLimit = err instanceof RateLimitExhaustedError;
     return {
       ok: false,
       job: options.candidateJob,
       details: null,
       errorMessage: msg,
       blockedCategory: 'incomplete',
+      httpStatus: isRateLimit ? err.statusCode : null,
+      detailOutcome: 'temporarily_failed',
+      errorCode: isRateLimit
+        ? `http_${err.statusCode}`
+        : isTimeout
+          ? 'network_timeout'
+          : 'network_error',
     };
+  } finally {
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+    }
+    options.signal?.removeEventListener('abort', onParentAbort);
   }
 
+  const finalUrl = response.url || targetUrl;
+  let redirectClassification: RedirectClassification = 'none';
   if (response.url) {
     try {
       const redirectedOrigin = new URL(response.url).origin;
@@ -126,9 +187,16 @@ export async function fetchAndExtractJobDetail(options: {
           ok: false,
           job: options.candidateJob,
           details: null,
-          errorMessage: `Blocked cross-origin redirect to ${redirectedOrigin}.`,
-          blockedCategory: 'blocked',
+          errorMessage: `Rejected cross-origin redirect response to ${redirectedOrigin}.`,
+          httpStatus: response.status,
+          finalUrl,
+          redirectClassification: 'cross_origin_redirect',
+          detailOutcome: 'cross_origin_redirect',
+          errorCode: 'cross_origin_redirect',
         };
+      }
+      if (response.url !== targetUrl) {
+        redirectClassification = 'same_origin_redirect';
       }
     } catch {
       return {
@@ -136,6 +204,10 @@ export async function fetchAndExtractJobDetail(options: {
         job: options.candidateJob,
         details: null,
         errorMessage: 'Invalid redirect URL.',
+        httpStatus: response.status,
+        finalUrl,
+        detailOutcome: 'request_rejected',
+        errorCode: 'invalid_redirect_url',
       };
     }
   }
@@ -144,14 +216,18 @@ export async function fetchAndExtractJobDetail(options: {
     const snippet = await response.text().catch(() => '');
     const stop = evaluateHttpStopCondition(response.status, snippet);
     if (stop) {
-      if (response.status === 404) {
+      if (response.status === 404 || response.status === 410) {
         return {
           ok: false,
           job: options.candidateJob,
           details: null,
-          errorMessage: 'Detail page returned HTTP 404 (listing may have expired).',
+          errorMessage: stop.reason,
           httpStatus: response.status,
           retryCount: 0,
+          finalUrl,
+          redirectClassification,
+          detailOutcome: 'permanently_unavailable',
+          errorCode: stop.errorCode ?? `http_${response.status}`,
         };
       }
       return {
@@ -162,6 +238,10 @@ export async function fetchAndExtractJobDetail(options: {
         blockedCategory: stop.category === 'blocked' ? 'blocked' : 'incomplete',
         httpStatus: response.status,
         retryCount: 0,
+        finalUrl,
+        redirectClassification,
+        detailOutcome: stop.detailOutcome ?? 'request_rejected',
+        errorCode: stop.errorCode ?? `http_${response.status}`,
       };
     }
     return {
@@ -171,6 +251,10 @@ export async function fetchAndExtractJobDetail(options: {
       errorMessage: `HTTP ${response.status} while fetching job detail page.`,
       httpStatus: response.status,
       retryCount: 0,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: 'request_rejected',
+      errorCode: `http_${response.status}`,
     };
   }
 
@@ -181,11 +265,23 @@ export async function fetchAndExtractJobDetail(options: {
     !contentType.includes('application/xhtml+xml') &&
     !contentType.includes('text/plain')
   ) {
+    const errorCode = contentType.includes('application/json')
+      ? 'unexpected_json_on_html_detail_path'
+      : contentType.includes('gzip')
+        ? 'compressed_response_unsupported'
+        : contentType.includes('xml')
+          ? 'unexpected_xml_response'
+          : 'unsupported_content_type';
     return {
       ok: false,
       job: options.candidateJob,
       details: null,
       errorMessage: `Unsupported detail response Content-Type "${contentType}".`,
+      httpStatus: response.status,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: 'unsupported_response',
+      errorCode,
     };
   }
 
@@ -196,6 +292,11 @@ export async function fetchAndExtractJobDetail(options: {
       job: options.candidateJob,
       details: null,
       errorMessage: `Skipped oversized detail response (${lenHeader} bytes > ${maxBytes}).`,
+      httpStatus: response.status,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: 'request_rejected',
+      errorCode: 'response_too_large',
     };
   }
 
@@ -206,6 +307,11 @@ export async function fetchAndExtractJobDetail(options: {
       job: options.candidateJob,
       details: null,
       errorMessage: `Skipped oversized detail response body (> ${maxBytes} bytes).`,
+      httpStatus: response.status,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: 'request_rejected',
+      errorCode: 'response_too_large',
     };
   }
 
@@ -217,6 +323,11 @@ export async function fetchAndExtractJobDetail(options: {
       details: null,
       errorMessage: bodyStop.reason,
       blockedCategory: 'blocked',
+      httpStatus: response.status,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: bodyStop.detailOutcome ?? 'access_limited',
+      errorCode: bodyStop.errorCode ?? 'body_access_challenge',
     };
   }
 
@@ -226,6 +337,11 @@ export async function fetchAndExtractJobDetail(options: {
       job: options.candidateJob,
       details: null,
       errorMessage: 'Detail page returned an empty response.',
+      httpStatus: response.status,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: 'empty_response',
+      errorCode: 'empty_response_body',
     };
   }
 
@@ -233,27 +349,42 @@ export async function fetchAndExtractJobDetail(options: {
   let primaryLd: JsonLdJobPosting | null;
   let details: ExtractedJobDetails;
 
-  if (options.parseDetailHtmlFn && typeof DOMParser === 'undefined') {
-    const offscreenParsed = await options.parseDetailHtmlFn({
-      candidateJob: options.candidateJob,
-      rawHtml: rawBody,
-      targetUrl,
-    });
-    pageTitle = offscreenParsed.pageTitle;
-    primaryLd = offscreenParsed.primaryLd;
-    details = offscreenParsed.details;
-  } else {
-    const extracted = extractRawJsonLdAndTitleFromHtml(rawBody);
-    pageTitle = extracted.title;
-    const ldParsed = parseJobPostingJsonLd(extracted.jsonLdScripts, targetUrl);
-    primaryLd = ldParsed.postings[0] ?? null;
+  try {
+    if (options.parseDetailHtmlFn && typeof DOMParser === 'undefined') {
+      const offscreenParsed = await options.parseDetailHtmlFn({
+        candidateJob: options.candidateJob,
+        rawHtml: rawBody,
+        targetUrl,
+      });
+      pageTitle = offscreenParsed.pageTitle;
+      primaryLd = offscreenParsed.primaryLd;
+      details = offscreenParsed.details;
+    } else {
+      const extracted = extractRawJsonLdAndTitleFromHtml(rawBody);
+      pageTitle = extracted.title;
+      const ldParsed = parseJobPostingJsonLd(extracted.jsonLdScripts, targetUrl);
+      primaryLd = ldParsed.postings[0] ?? null;
 
-    details = extractStructuredJobDetails({
-      pageTitle: pageTitle ?? options.candidateJob.title,
-      companyName: options.candidateJob.companyName,
-      rawHtmlOrText: rawBody,
-      jsonLd: primaryLd,
-    });
+      details = extractStructuredJobDetails({
+        pageTitle: pageTitle ?? options.candidateJob.title,
+        companyName: options.candidateJob.companyName,
+        rawHtmlOrText: rawBody,
+        jsonLd: primaryLd,
+      });
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      job: options.candidateJob,
+      details: null,
+      errorMessage: `Detail HTML parser failed: ${msg}`,
+      httpStatus: response.status,
+      finalUrl,
+      redirectClassification,
+      detailOutcome: 'parser_failed',
+      errorCode: 'detail_parser_error',
+    };
   }
 
   const updatedJob = normalizeDiscoveredJob({
@@ -309,6 +440,11 @@ export async function fetchAndExtractJobDetail(options: {
     job: finalJob,
     details,
     errorMessage: null,
+    httpStatus: response.status,
+    finalUrl,
+    redirectClassification,
+    detailOutcome: 'success',
+    errorCode: null,
   };
 }
 

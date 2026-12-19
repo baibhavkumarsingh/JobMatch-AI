@@ -156,6 +156,8 @@ export interface TechnicalMatchResult {
 
 export type PreferredWorkArrangement = 'remote' | 'hybrid' | 'onsite' | 'flexible';
 
+export type SearchExperienceBand = 'graduate_fresher' | 'zero_to_two' | 'two_plus';
+
 export interface CandidatePreferencesRecord {
   id: string;
   preferredCountries: string[];
@@ -169,6 +171,7 @@ export interface CandidatePreferencesRecord {
   preferredExperienceMaxYears: number | null;
   minimumCompensation: number | null;
   compensationCurrency: string | null;
+  searchExperienceBands?: SearchExperienceBand[];
   updatedAt: string;
 }
 

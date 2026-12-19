@@ -1,4 +1,5 @@
 import type { RequirementClassification, RequirementType } from '../types/matching';
+import { hasExperienceRequirementSignal } from './experience-intelligence';
 
 export type JdSectionContext =
   | 'required'
@@ -114,7 +115,7 @@ export function detectRequirementTypeFromLine(line: string): RequirementType {
   if (/\b(b\.?\s?tech|b\.?\s?e\.?|bachelor|master|m\.?\s?tech|m\.?\s?s\.?|phd|degree|diploma)\b/i.test(line)) {
     return 'education';
   }
-  if (/\b(\d+\s*\+?\s*(?:years?|yrs?|months?)\s+(?:of\s+)?experience|fresher|fresh\s+graduate|entry[\s-]level)\b/i.test(line)) {
+  if (hasExperienceRequirementSignal(line)) {
     return 'experience';
   }
   if (/\b(work\s+authoriz|visa|citizenship|eligible\s+to\s+work|relocation|sponsorship)\b/i.test(line)) {

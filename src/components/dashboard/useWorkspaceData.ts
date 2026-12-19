@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiscoveredJobRecord } from '../../core/crawler/types/job';
 import type { ScanSessionRecord } from '../../core/crawler/types/scan';
 import { evaluateAndRankDiscoveredJobs } from '../../core/matching/job-evaluation-service';
-import type { CandidatePreferencesRecord } from '../../core/matching/types/matching';
+import type {
+  CandidatePreferencesRecord,
+  SearchExperienceBand,
+} from '../../core/matching/types/matching';
 import {
   bucketizeEvaluatedJobs,
   computeDashboardMetrics,
@@ -36,6 +39,7 @@ import {
   clearCandidatePreferences,
   loadCandidatePreferences,
   saveCandidatePreferences,
+  saveSearchExperienceBands,
 } from '../../storage/preferences-repository';
 import { loadSavedProfileBundle } from '../../storage/resume-repository';
 import {
@@ -96,9 +100,10 @@ export function useWorkspaceData(): WorkspaceDataState {
   const [storedEvaluations, setStoredEvaluations] = useState<StoredJobEvaluationRecord[]>([]);
   const [scans, setScans] = useState<ScanSessionRecord[]>([]);
 
-  const [filters, setFilters] = useState<ResultsFilterCriteria>(
+  const [filters, setFiltersState] = useState<ResultsFilterCriteria>(
     DEFAULT_RESULTS_FILTER_CRITERIA,
   );
+  const hydratedBandsRef = useRef(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareNotice, setCompareNotice] = useState<string | null>(null);
   const [selectedDetailJobId, setSelectedDetailJobId] = useState<string | null>(null);
@@ -126,6 +131,13 @@ export function useWorkspaceData(): WorkspaceDataState {
 
       setProfile(loadedProfile);
       setPreferences(loadedPrefs);
+      if (!hydratedBandsRef.current && loadedPrefs?.searchExperienceBands) {
+        hydratedBandsRef.current = true;
+        setFiltersState((prev) => ({
+          ...prev,
+          experienceBands: loadedPrefs.searchExperienceBands ?? [],
+        }));
+      }
       setRawJobs(loadedJobs);
       setSavedJobs(loadedSaved);
       setApplicationRecords(loadedApps);
@@ -305,8 +317,22 @@ export function useWorkspaceData(): WorkspaceDataState {
     setCompareIds([]);
   }, []);
 
+  const setFilters = useCallback((next: ResultsFilterCriteria) => {
+    hydratedBandsRef.current = true;
+    setFiltersState((prev) => {
+      const prevBands = (prev.experienceBands ?? []).join(',');
+      const nextBands: SearchExperienceBand[] = next.experienceBands ?? [];
+      if (prevBands !== nextBands.join(',')) {
+        void saveSearchExperienceBands(nextBands);
+      }
+      return next;
+    });
+  }, []);
+
   const resetFilters = useCallback(() => {
-    setFilters(DEFAULT_RESULTS_FILTER_CRITERIA);
+    hydratedBandsRef.current = true;
+    setFiltersState(DEFAULT_RESULTS_FILTER_CRITERIA);
+    void saveSearchExperienceBands([]);
   }, []);
 
   return {

@@ -1,4 +1,8 @@
 import type { CandidateProfileBundle } from '../../types/resume';
+import {
+  extractStructuredExperience,
+  isNonRequirementNumberContext,
+} from '../extraction/experience-intelligence';
 import type {
   CandidateMatchPreferences,
   EligibilityCheckResult,
@@ -7,29 +11,39 @@ import type {
 } from '../types/matching';
 
 function parseMinimumExperienceYears(text: string): {
-  status: 'parsed' | 'ambiguous';
+  status: 'parsed' | 'ambiguous' | 'preferred_only' | 'domain_or_skill_only';
   minYears: number;
+  detailLabel?: string;
 } {
-  const lower = text.toLowerCase();
-
-  // Check explicit numeric ranges first: "0-2 years", "0 to 1 years", "5+ years", "3 years"
-  const rangeMatch = lower.match(/(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i);
-  if (rangeMatch?.[1]) {
-    return { status: 'parsed', minYears: Number(rangeMatch[1]) };
+  if (isNonRequirementNumberContext(text)) {
+    return { status: 'ambiguous', minYears: 0 };
   }
 
-  const singleMatch = lower.match(/(?:at\s+least|minimum(?:\s+of)?|min\.?)?\s*(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)/i);
-  if (singleMatch?.[1]) {
-    return { status: 'parsed', minYears: Number(singleMatch[1]) };
+  const structured = extractStructuredExperience([text], null, { allowBareDuration: true });
+  if (structured.classification === 'preferred') {
+    return { status: 'preferred_only', minYears: 0 };
   }
-
-  const monthsMatch = lower.match(/(\d+)\s*\+?\s*(?:months?|mos?)/i);
-  if (monthsMatch?.[1]) {
-    return { status: 'parsed', minYears: Number(monthsMatch[1]) / 12 };
+  if (structured.overallMinYears !== null) {
+    return { status: 'parsed', minYears: structured.overallMinYears };
   }
-
-  if (/\b(fresher|fresh\s+graduates?|new\s+grad(?:uate)?s?|entry[\s-]level|no\s+prior\s+experience)\b/i.test(lower)) {
+  if (structured.acceptsFresherOrGraduate) {
     return { status: 'parsed', minYears: 0 };
+  }
+  const first = structured.skillSpecificExperience[0];
+  if (first) {
+    return {
+      status: 'domain_or_skill_only',
+      minYears: first.minYears,
+      detailLabel: `${first.minYears}+ year(s) of ${first.skill} experience`,
+    };
+  }
+  if (structured.relevantDomainExperience) {
+    const dom = structured.relevantDomainExperience;
+    return {
+      status: 'domain_or_skill_only',
+      minYears: dom.minYears,
+      detailLabel: `${dom.minYears}+ year(s) of ${dom.domain}`,
+    };
   }
 
   return { status: 'ambiguous', minYears: 0 };
@@ -59,6 +73,28 @@ export function checkExperienceGate(
   }
 
   const parsed = parseMinimumExperienceYears(rawText);
+  if (parsed.status === 'preferred_only') {
+    return {
+      gate: 'experience',
+      label: 'Experience',
+      status: 'not_applicable',
+      mandatory: false,
+      reason: `Experience stated as preferred rather than mandatory ("${rawText}").`,
+      jdExcerpt: rawText,
+      candidateExcerpt: bundle.profile.fields.totalProfessionalExperience.provenance.excerpt,
+    };
+  }
+  if (parsed.status === 'domain_or_skill_only') {
+    return {
+      gate: 'experience',
+      label: 'Experience',
+      status: 'needs_review',
+      mandatory: true,
+      reason: `Job specifies ${parsed.detailLabel} (overall professional industry years unspecified); verify candidate's relevant background.`,
+      jdExcerpt: rawText,
+      candidateExcerpt: bundle.profile.fields.totalProfessionalExperience.provenance.excerpt,
+    };
+  }
   if (parsed.status === 'ambiguous') {
     return {
       gate: 'experience',
@@ -100,6 +136,17 @@ export function checkExperienceGate(
   }
 
   if (profField.status === 'unknown' || profField.value === null) {
+    if (fresherField.status === 'found' && fresherField.value === 'fresher' && parsed.minYears >= 2) {
+      return {
+        gate: 'experience',
+        label: 'Experience',
+        status: 'fail',
+        mandatory: true,
+        reason: `Requires ${parsed.minYears}+ year(s) of full-time professional experience; candidate profile indicates fresher status (0 full-time years).`,
+        jdExcerpt: rawText,
+        candidateExcerpt: fresherField.provenance.excerpt ?? 'Fresher',
+      };
+    }
     return {
       gate: 'experience',
       label: 'Experience',

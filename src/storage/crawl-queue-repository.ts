@@ -1,3 +1,4 @@
+import type { DiscoveredJobRecord } from '../core/crawler/types/job';
 import type {
   CrawlRejectionRecord,
   CrawlSourceChannel,
@@ -6,6 +7,8 @@ import type {
   CrawlTaskStatus,
 } from '../core/crawler/types/scan';
 import { getDatabase, type JobMatchDatabase } from './database';
+import { emitDataChange } from './data-events';
+import { deleteDiscoveredJobsInTx, upsertDiscoveredJobsInTx } from './scan-repository';
 
 export const MAX_REJECTION_SAMPLES_PER_SCAN = 200;
 export const DEFAULT_LEASE_DURATION_MS = 45_000;
@@ -37,6 +40,7 @@ export interface EnqueueCrawlTaskInput {
   pageIndex?: number | null;
   cursorPayload?: Record<string, unknown> | null;
   maxAttempts?: number;
+  maxRetries?: number;
   nextAttemptAt?: number;
 }
 
@@ -86,6 +90,7 @@ export async function enqueueCrawlTasks(
         resultTasks.push(updated);
         mergedCount++;
       } else {
+        const resolvedMaxRetries = input.maxRetries ?? input.maxAttempts ?? 2;
         const created: CrawlTaskRecord = {
           taskId,
           scanId: input.scanId,
@@ -98,7 +103,8 @@ export async function enqueueCrawlTasks(
           pageIndex: input.pageIndex ?? null,
           cursorPayload: input.cursorPayload ?? null,
           attemptCount: 0,
-          maxAttempts: input.maxAttempts ?? 2,
+          maxAttempts: resolvedMaxRetries,
+          maxRetries: resolvedMaxRetries,
           nextAttemptAt: input.nextAttemptAt ?? nowMs,
           leaseOwner: null,
           leaseEpoch: 0,
@@ -165,6 +171,44 @@ export async function claimCrawlTasksBatch(
   return claimed;
 }
 
+/**
+ * Atomically claims a specific pending task by `taskId` when ready at `nowMs`.
+ * Never leases an unrelated task, preventing orphaned leases.
+ */
+export async function claimCrawlTaskById(
+  options: {
+    taskId: string;
+    leaseOwner: string;
+    leaseDurationMs?: number;
+    nowMs?: number;
+  },
+  db: JobMatchDatabase = getDatabase(),
+): Promise<CrawlTaskRecord | null> {
+  if (!db.isOpen()) {
+    await db.open();
+  }
+  const nowMs = options.nowMs ?? Date.now();
+  const leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
+  const nowIso = new Date(nowMs).toISOString();
+
+  return db.transaction('rw', db.crawlQueue, async () => {
+    const existing = await db.crawlQueue.get(options.taskId);
+    if (!existing || existing.status !== 'pending' || existing.nextAttemptAt > nowMs) {
+      return null;
+    }
+    const leased: CrawlTaskRecord = {
+      ...existing,
+      status: 'leased',
+      leaseOwner: options.leaseOwner,
+      leaseEpoch: existing.leaseEpoch + 1,
+      leaseExpiresAt: nowMs + leaseDurationMs,
+      updatedAt: nowIso,
+    };
+    await db.crawlQueue.put(leased);
+    return leased;
+  });
+}
+
 export type LeasedTaskOutcome =
   | 'completed'
   | 'rejected'
@@ -186,6 +230,8 @@ export async function completeLeasedTask(
     lastError?: string | null;
     nextAttemptAt?: number;
     nowMs?: number;
+    persistJobs?: readonly DiscoveredJobRecord[];
+    deleteJobIds?: readonly string[];
   },
   db: JobMatchDatabase = getDatabase(),
 ): Promise<{ committed: boolean; reason?: 'not_found' | 'stale_or_expired_lease'; task?: CrawlTaskRecord }> {
@@ -194,59 +240,82 @@ export async function completeLeasedTask(
   }
   const nowMs = options.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  let jobsMutated = false;
 
-  return db.transaction('rw', db.crawlQueue, async () => {
-    const existing = await db.crawlQueue.get(options.taskId);
-    if (!existing) {
-      return { committed: false, reason: 'not_found' as const };
-    }
-
-    const leaseValid =
-      existing.status === 'leased' &&
-      existing.leaseOwner === options.leaseOwner &&
-      existing.leaseEpoch === options.leaseEpoch &&
-      (existing.leaseExpiresAt === null || existing.leaseExpiresAt >= nowMs);
-
-    if (!leaseValid) {
-      return { committed: false, reason: 'stale_or_expired_lease' as const };
-    }
-
-    let nextStatus: CrawlTaskStatus;
-    let nextAttemptCount = existing.attemptCount;
-    let nextAttemptAt = existing.nextAttemptAt;
-
-    if (options.outcome === 'retry') {
-      nextAttemptCount = existing.attemptCount + 1;
-      if (nextAttemptCount > existing.maxAttempts) {
-        nextStatus = 'failed_permanent';
-      } else {
-        nextStatus = 'pending';
-        nextAttemptAt = options.nextAttemptAt ?? nowMs + 2000 * nextAttemptCount;
+  const result = await db.transaction(
+    'rw',
+    [db.crawlQueue, db.discoveredJobs, db.savedJobs, db.applicationRecords],
+    async () => {
+      const existing = await db.crawlQueue.get(options.taskId);
+      if (!existing) {
+        return { committed: false, reason: 'not_found' as const };
       }
-    } else {
-      nextStatus = options.outcome;
-    }
 
-    const updated: CrawlTaskRecord = {
-      ...existing,
-      status: nextStatus,
-      attemptCount: nextAttemptCount,
-      nextAttemptAt,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      lastHttpStatus: options.lastHttpStatus ?? existing.lastHttpStatus,
-      lastError: options.lastError ?? existing.lastError,
-      updatedAt: nowIso,
-    };
+      const leaseValid =
+        existing.status === 'leased' &&
+        existing.leaseOwner === options.leaseOwner &&
+        existing.leaseEpoch === options.leaseEpoch &&
+        (existing.leaseExpiresAt === null || existing.leaseExpiresAt >= nowMs);
 
-    await db.crawlQueue.put(updated);
-    return { committed: true, task: updated };
-  });
+      if (!leaseValid) {
+        return { committed: false, reason: 'stale_or_expired_lease' as const };
+      }
+
+      if (options.persistJobs && options.persistJobs.length > 0) {
+        await upsertDiscoveredJobsInTx(options.persistJobs, db);
+        jobsMutated = true;
+      }
+
+      if (options.deleteJobIds && options.deleteJobIds.length > 0) {
+        const deletedCount = await deleteDiscoveredJobsInTx(options.deleteJobIds, db);
+        if (deletedCount > 0) {
+          jobsMutated = true;
+        }
+      }
+
+      let nextStatus: CrawlTaskStatus;
+      let nextAttemptCount = existing.attemptCount;
+      let nextAttemptAt = existing.nextAttemptAt;
+
+      if (options.outcome === 'retry') {
+        const allowedRetries = existing.maxRetries ?? existing.maxAttempts;
+        nextAttemptCount = existing.attemptCount + 1;
+        if (nextAttemptCount > allowedRetries) {
+          nextStatus = 'failed_permanent';
+        } else {
+          nextStatus = 'pending';
+          nextAttemptAt = options.nextAttemptAt ?? nowMs + 2000 * nextAttemptCount;
+        }
+      } else {
+        nextStatus = options.outcome;
+      }
+
+      const updated: CrawlTaskRecord = {
+        ...existing,
+        status: nextStatus,
+        attemptCount: nextAttemptCount,
+        nextAttemptAt,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        lastHttpStatus: options.lastHttpStatus ?? existing.lastHttpStatus,
+        lastError: options.lastError ?? existing.lastError,
+        updatedAt: nowIso,
+      };
+
+      await db.crawlQueue.put(updated);
+      return { committed: true, task: updated };
+    },
+  );
+
+  if (result.committed && jobsMutated) {
+    emitDataChange('jobs');
+  }
+  return result;
 }
 
 /**
- * Reclaims expired leases back to `'pending'` so interrupted tasks recover cleanly
- * after service-worker termination or browser restart.
+ * Reclaims expired leases back to `'pending'` (without incrementing `attemptCount`) and
+ * atomically records cumulative `reclaimedLeaseCount` on affected `ScanSessionRecord`s.
  */
 export async function reclaimExpiredLeases(
   scanId?: string,
@@ -259,11 +328,13 @@ export async function reclaimExpiredLeases(
   const nowIso = new Date(nowMs).toISOString();
   let reclaimed = 0;
 
-  await db.transaction('rw', db.crawlQueue, async () => {
+  await db.transaction('rw', [db.crawlQueue, db.scanSessions], async () => {
     const expired = await db.crawlQueue
       .where('leaseExpiresAt')
       .below(nowMs)
       .toArray();
+
+    const reclaimedByScan = new Map<string, number>();
 
     for (const task of expired) {
       if (task.status !== 'leased') continue;
@@ -276,6 +347,18 @@ export async function reclaimExpiredLeases(
         updatedAt: nowIso,
       });
       reclaimed++;
+      reclaimedByScan.set(task.scanId, (reclaimedByScan.get(task.scanId) ?? 0) + 1);
+    }
+
+    for (const [affectedScanId, count] of reclaimedByScan.entries()) {
+      const session = await db.scanSessions.get(affectedScanId);
+      if (session) {
+        await db.scanSessions.put({
+          ...session,
+          reclaimedLeaseCount: (session.reclaimedLeaseCount ?? 0) + count,
+          updatedAt: nowIso,
+        });
+      }
     }
   });
 

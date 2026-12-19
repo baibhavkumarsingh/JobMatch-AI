@@ -5,6 +5,7 @@ import type {
   OverallEligibilityStatus,
   PreferenceAlignmentResult,
   ResultCategory,
+  SearchExperienceBand,
 } from '../matching/types/matching';
 
 export const APPLICATION_STATUSES = [
@@ -158,6 +159,7 @@ export interface ResultsFilterCriteria {
   workArrangement: 'all' | JobWorkArrangement;
   minMatchScore: number;
   experienceFilter: ExperienceFilterOption;
+  experienceBands?: SearchExperienceBand[];
   eligibilityFilter: 'all' | OverallEligibilityStatus;
   scanIdFilter: string;
 }
@@ -169,6 +171,7 @@ export const DEFAULT_RESULTS_FILTER_CRITERIA: ResultsFilterCriteria = {
   workArrangement: 'all',
   minMatchScore: 0,
   experienceFilter: 'all',
+  experienceBands: [],
   eligibilityFilter: 'all',
   scanIdFilter: 'all',
 };

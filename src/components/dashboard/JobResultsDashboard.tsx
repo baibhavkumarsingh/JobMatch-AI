@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { JobEmploymentType, JobWorkArrangement } from '../../core/crawler/types/job';
 import type { ScanSessionRecord } from '../../core/crawler/types/scan';
-import type { OverallEligibilityStatus } from '../../core/matching/types/matching';
+import type {
+  OverallEligibilityStatus,
+  SearchExperienceBand,
+} from '../../core/matching/types/matching';
 import {
   APPLICATION_STATUS_LABELS,
   type EvaluatedJobItem,
-  type ExperienceFilterOption,
   type ResultsBuckets,
   type ResultsFilterCriteria,
 } from '../../core/results/types';
@@ -518,26 +520,60 @@ export function JobResultsDashboard({
             </select>
           </div>
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="results-experience">
-              Experience
-            </label>
-            <select
-              id="results-experience"
-              value={filters.experienceFilter}
-              onChange={(e) =>
-                onChangeFilters({
-                  ...filters,
-                  experienceFilter: e.target.value as ExperienceFilterOption,
-                })
-              }
-            >
-              <option value="all">All Experience Levels</option>
-              <option value="fresher_0_2">Fresher / 0–2 Years / Unlabelled</option>
-              <option value="mid_3_plus">3+ Years</option>
-              <option value="unspecified">Unspecified Only</option>
-            </select>
-          </div>
+          <fieldset className="field-group" data-testid="results-experience-bands">
+            <legend className="field-label">Experience</legend>
+            <div className="dropzone-actions" role="group" aria-label="Experience Filters">
+              {(
+                [
+                  { id: 'graduate_fresher', label: 'Graduate / Fresher' },
+                  { id: 'zero_to_two', label: '0–2 Years' },
+                  { id: 'two_plus', label: '2+ Years' },
+                ] as const
+              ).map((band) => {
+                const selectedBands = filters.experienceBands ?? [];
+                const checked = selectedBands.includes(band.id);
+                return (
+                  <label
+                    key={band.id}
+                    className={`mini-button ${checked ? 'nav-pill-active' : ''}`}
+                    style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      aria-label={band.label}
+                      onChange={() => {
+                        const nextBands: SearchExperienceBand[] = checked
+                          ? selectedBands.filter((b) => b !== band.id)
+                          : [...selectedBands, band.id];
+                        onChangeFilters({
+                          ...filters,
+                          experienceFilter: 'all',
+                          experienceBands: nextBands,
+                        });
+                      }}
+                    />
+                    <span>{band.label}</span>
+                  </label>
+                );
+              })}
+              {(filters.experienceBands?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className="mini-button"
+                  onClick={() =>
+                    onChangeFilters({
+                      ...filters,
+                      experienceFilter: 'all',
+                      experienceBands: [],
+                    })
+                  }
+                >
+                  Clear Experience
+                </button>
+              )}
+            </div>
+          </fieldset>
 
           <div className="field-group">
             <label className="field-label" htmlFor="results-eligibility">

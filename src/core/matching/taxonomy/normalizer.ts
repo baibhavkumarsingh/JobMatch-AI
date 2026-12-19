@@ -75,8 +75,107 @@ export function normalizeSkillName(rawSkill: string): string {
   return cleaned;
 }
 
+const TECHNICAL_CONTEXT_REGEX =
+  /\b(experience\s+(?:with|in)|proficient\s+(?:with|in)|familiar(?:ity)?\s+with|knowledge\s+of|using|built\s+with|develop(?:ing|ed)?\s+(?:with|using|in)|stack|skills?|frameworks?|libraries|library|frontend|front-end|backend|back-end|full[\s-]?stack|web\s+app(?:lication)?s?|javascript|typescript|js|ts|node(?:\.js|js)?|react(?:\.js|js)?|express(?:\.js|js)?|redux|next(?:\.js)?|angular|vue(?:\.js)?|python|django|flask|fastapi|java|spring|sql|postgres(?:ql)?|mongodb|html|css|api|apis|rest(?:ful)?|graphql|server|middleware|docker|kubernetes|aws|gcp|azure|software|developer|engineer|programming)\b/i;
+
+const AMBIGUOUS_ENGLISH_ALIASES = new Set(['react', 'express', 'rest', 'node', 'rust', 'c', 'go']);
+
+function hasTechnicalContext(
+  fullText: string,
+  start: number,
+  end: number,
+  alias: string,
+  matchedText: string,
+): boolean {
+  if (!AMBIGUOUS_ENGLISH_ALIASES.has(alias)) {
+    return true;
+  }
+
+  const trimmed = matchedText.trim();
+  const before = fullText.slice(Math.max(0, start - 65), start);
+  const after = fullText.slice(end, Math.min(fullText.length, end + 65));
+  const windowText = `${before} ${trimmed} ${after}`;
+
+  if (alias === 'c') {
+    return trimmed === 'C';
+  }
+
+  if (alias === 'go') {
+    if (trimmed !== 'Go') return false;
+    if (/^\s+(?:to|through|above|beyond|ahead|back|on|for|into|out)\b/i.test(after)) {
+      return false;
+    }
+    return true;
+  }
+
+  if (alias === 'rest') {
+    if (trimmed === 'REST') return true;
+    return /\b(api|apis|endpoint|endpoints|http|json|web\s+service|services|restful)\b/i.test(
+      windowText,
+    );
+  }
+
+  if (alias === 'react') {
+    if (
+      /^\s+(?:to|quickly|promptly|immediately|calmly|appropriately|well|fast|against|under|upon|at|in\s+time)\b/i.test(
+        after,
+      ) ||
+      /\b(?:how\s+to|ability\s+to|need\s+to|must|will|can|should)\s+$/i.test(before)
+    ) {
+      return false;
+    }
+    if (trimmed === 'React') return true;
+    return (
+      TECHNICAL_CONTEXT_REGEX.test(windowText) ||
+      /(?:^|[,/])\s*$/.test(before) ||
+      /^\s*(?:[,/]|\band\b|\bor\b)/i.test(after)
+    );
+  }
+
+  if (alias === 'express') {
+    if (
+      /^\s+(?:ideas|thoughts|yourself|himself|herself|themselves|concern|concerns|interest|opinions|gratitude|views|delivery|shipping|lane|train|mail|clarity|clearly)\b/i.test(
+        after,
+      ) ||
+      /\b(?:how\s+to|ability\s+to|need\s+to|must|will|can|should)\s+$/i.test(before)
+    ) {
+      return false;
+    }
+    if (trimmed === 'Express') return true;
+    return (
+      TECHNICAL_CONTEXT_REGEX.test(windowText) ||
+      /(?:^|[,/])\s*$/.test(before) ||
+      /^\s*(?:[,/]|\band\b|\bor\b)/i.test(after)
+    );
+  }
+
+  if (alias === 'node') {
+    if (
+      /\b(?:cluster|worker|compute|master|rack|network|leaf|edge|storage|power|single|hardware)\s+$/i.test(
+        before,
+      ) ||
+      /^\s+(?:failure|failures|health|count|pool|hardware|maintenance)\b/i.test(after)
+    ) {
+      return false;
+    }
+    if (trimmed === 'Node') return true;
+    return TECHNICAL_CONTEXT_REGEX.test(windowText);
+  }
+
+  if (alias === 'rust') {
+    if (/\b(corrosion|paint|metal|steel|iron|free\s+of|inspect\s+for|prevent)\b/i.test(windowText)) {
+      return false;
+    }
+    if (trimmed === 'Rust') return true;
+    return TECHNICAL_CONTEXT_REGEX.test(windowText);
+  }
+
+  return true;
+}
+
 /**
- * Extracts boundary-safe canonical skills from arbitrary text without substring bugs.
+ * Extracts boundary-safe, context-aware canonical skills from arbitrary text without substring or
+ * ordinary-English false-positive bugs.
  */
 export function extractCanonicalSkillsFromText(text: string): NormalizedSkillMatch[] {
   if (!text.trim()) {
@@ -89,16 +188,26 @@ export function extractCanonicalSkillsFromText(text: string): NormalizedSkillMat
   let workingText = text;
 
   for (const rule of COMPILED_RULES) {
-    const match = workingText.match(rule.pattern);
-    if (match && match.index !== undefined) {
+    const globalFlags = rule.pattern.flags.includes('g')
+      ? rule.pattern.flags
+      : `${rule.pattern.flags}g`;
+    const globalPattern = new RegExp(rule.pattern.source, globalFlags);
+    let match: RegExpExecArray | null;
+    while ((match = globalPattern.exec(workingText)) !== null) {
+      const start = match.index;
+      const len = match[0].length;
+      const end = start + len;
+
+      if (!hasTechnicalContext(workingText, start, end, rule.alias, match[0])) {
+        continue;
+      }
+
       if (!found.has(rule.canonical)) {
         found.set(rule.canonical, {
           canonical: rule.canonical,
           originalText: match[0].trim(),
         });
       }
-      const start = match.index;
-      const len = match[0].length;
       workingText =
         workingText.slice(0, start) + ' '.repeat(len) + workingText.slice(start + len);
     }

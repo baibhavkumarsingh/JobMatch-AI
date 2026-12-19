@@ -1,4 +1,7 @@
-import type { CandidatePreferencesRecord } from '../core/matching/types/matching';
+import type {
+  CandidatePreferencesRecord,
+  SearchExperienceBand,
+} from '../core/matching/types/matching';
 import { emitDataChange } from './data-events';
 import { getDatabase, type JobMatchDatabase } from './database';
 import { markAllEvaluationsStale } from './evaluations-repository';
@@ -19,6 +22,7 @@ export function createEmptyCandidatePreferences(): CandidatePreferencesRecord {
     preferredExperienceMaxYears: null,
     minimumCompensation: null,
     compensationCurrency: null,
+    searchExperienceBands: [],
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -66,4 +70,26 @@ export async function clearCandidatePreferences(
     db,
   );
   emitDataChange('preferences');
+}
+
+/**
+ * Persists job-search experience bands without invalidating scored evaluations.
+ */
+export async function saveSearchExperienceBands(
+  bands: SearchExperienceBand[],
+  db: JobMatchDatabase = getDatabase(),
+): Promise<CandidatePreferencesRecord> {
+  await ensureOpen(db);
+  const existing =
+    (await db.candidatePreferences.get(DEFAULT_PREFERENCES_ID)) ??
+    createEmptyCandidatePreferences();
+  const record: CandidatePreferencesRecord = {
+    ...existing,
+    id: DEFAULT_PREFERENCES_ID,
+    searchExperienceBands: [...bands],
+    updatedAt: new Date().toISOString(),
+  };
+  await db.candidatePreferences.put(record);
+  emitDataChange('preferences');
+  return record;
 }

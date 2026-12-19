@@ -66,6 +66,51 @@ export async function listRecentScans(
 }
 
 /**
+ * Performs discovered-job deduplication & merge upserts inside an active Dexie rw transaction
+ * on `db.discoveredJobs`. Callers are responsible for opening `db` and emitting `emitDataChange('jobs')`.
+ */
+export async function upsertDiscoveredJobsInTx(
+  jobs: readonly DiscoveredJobRecord[],
+  db: JobMatchDatabase,
+): Promise<void> {
+  if (jobs.length === 0) return;
+  const ids = jobs.map((j) => j.id);
+  const existingById = await db.discoveredJobs.bulkGet(ids);
+
+  const canonicalUrls = jobs.map((j) => j.canonicalUrl).filter(Boolean);
+  const existingByUrlList =
+    canonicalUrls.length > 0
+      ? await db.discoveredJobs.where('canonicalUrl').anyOf(canonicalUrls).toArray()
+      : [];
+  const existingByUrl = new Map(existingByUrlList.map((item) => [item.canonicalUrl, item]));
+
+  const merged = jobs.map((job, idx) => {
+    const prev = existingById[idx] ?? existingByUrl.get(job.canonicalUrl);
+    if (!prev) return job;
+
+    const preserveCompleteDescription =
+      prev.completenessStatus === 'complete' &&
+      (job.completenessStatus !== 'complete' || !job.description);
+
+    return {
+      ...job,
+      id: prev.id,
+      firstDiscoveredAt: prev.firstDiscoveredAt,
+      ...(preserveCompleteDescription
+        ? {
+            description: prev.description,
+            completenessStatus: prev.completenessStatus,
+            extractedDetails: prev.extractedDetails ?? job.extractedDetails,
+          }
+        : {}),
+      matchSummary: job.matchSummary ?? prev.matchSummary,
+    };
+  });
+
+  await db.discoveredJobs.bulkPut(merged);
+}
+
+/**
  * Batch-upserts discovered jobs into IndexedDB while preserving:
  * 1. Original `firstDiscoveredAt` timestamp across rescans.
  * 2. Previously complete descriptions (never overwritten by an empty/partial extraction).
@@ -79,40 +124,7 @@ export async function upsertDiscoveredJobsBatch(
   await ensureOpen(db);
 
   await db.transaction('rw', db.discoveredJobs, async () => {
-    const ids = jobs.map((j) => j.id);
-    const existingById = await db.discoveredJobs.bulkGet(ids);
-
-    const canonicalUrls = jobs.map((j) => j.canonicalUrl).filter(Boolean);
-    const existingByUrlList =
-      canonicalUrls.length > 0
-        ? await db.discoveredJobs.where('canonicalUrl').anyOf(canonicalUrls).toArray()
-        : [];
-    const existingByUrl = new Map(existingByUrlList.map((item) => [item.canonicalUrl, item]));
-
-    const merged = jobs.map((job, idx) => {
-      const prev = existingById[idx] ?? existingByUrl.get(job.canonicalUrl);
-      if (!prev) return job;
-
-      const preserveCompleteDescription =
-        prev.completenessStatus === 'complete' &&
-        (job.completenessStatus !== 'complete' || !job.description);
-
-      return {
-        ...job,
-        id: prev.id,
-        firstDiscoveredAt: prev.firstDiscoveredAt,
-        ...(preserveCompleteDescription
-          ? {
-              description: prev.description,
-              completenessStatus: prev.completenessStatus,
-              extractedDetails: prev.extractedDetails ?? job.extractedDetails,
-            }
-          : {}),
-        matchSummary: job.matchSummary ?? prev.matchSummary,
-      };
-    });
-
-    await db.discoveredJobs.bulkPut(merged);
+    await upsertDiscoveredJobsInTx(jobs, db);
   });
   emitDataChange('jobs');
 }
@@ -148,15 +160,14 @@ export async function loadJobsForScan(
 }
 
 /**
- * Deletes discovered job records that were rejected post-detail validation,
- * preserving any job that has a saved bookmark or application tracking record.
+ * Deletes discovered job IDs inside an active Dexie rw transaction while preserving
+ * any job that has a saved bookmark or application tracking record.
  */
-export async function deleteDiscoveredJobsByIds(
+export async function deleteDiscoveredJobsInTx(
   jobIds: readonly string[],
-  db: JobMatchDatabase = getDatabase(),
-): Promise<void> {
-  if (jobIds.length === 0) return;
-  await ensureOpen(db);
+  db: JobMatchDatabase,
+): Promise<number> {
+  if (jobIds.length === 0) return 0;
   const [saved, apps] = await Promise.all([
     db.savedJobs.toArray(),
     db.applicationRecords.toArray(),
@@ -166,9 +177,25 @@ export async function deleteDiscoveredJobsByIds(
     ...apps.map((a) => a.jobId),
   ]);
   const deletable = jobIds.filter((id) => !protectedIds.has(id));
-  if (deletable.length === 0) return;
+  if (deletable.length === 0) return 0;
   await db.discoveredJobs.bulkDelete(deletable);
-  emitDataChange('jobs');
+  return deletable.length;
+}
+
+/**
+ * Deletes discovered job records that were rejected post-detail validation,
+ * preserving any job that has a saved bookmark or application tracking record.
+ */
+export async function deleteDiscoveredJobsByIds(
+  jobIds: readonly string[],
+  db: JobMatchDatabase = getDatabase(),
+): Promise<void> {
+  if (jobIds.length === 0) return;
+  await ensureOpen(db);
+  const deleted = await deleteDiscoveredJobsInTx(jobIds, db);
+  if (deleted > 0) {
+    emitDataChange('jobs');
+  }
 }
 
 /**

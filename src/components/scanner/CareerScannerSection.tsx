@@ -435,6 +435,9 @@ export function CareerScannerSection() {
             Internships
           </label>
         </div>
+        <p className="muted-note">
+          Note: When a portal does not support native pre-crawl filters, Country and Experience filters are applied locally after discovery.
+        </p>
       </div>
 
       <div className="dropzone-actions">

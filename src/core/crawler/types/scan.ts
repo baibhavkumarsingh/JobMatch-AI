@@ -75,6 +75,8 @@ export interface CrawlTaskRecord {
   cursorPayload: Record<string, unknown> | null;
   attemptCount: number;
   maxAttempts: number;
+  /** Canonical retry budget after initial attempt; falls back to `maxAttempts` on legacy records. */
+  maxRetries?: number;
   nextAttemptAt: number;
   leaseOwner: string | null;
   leaseEpoch: number;
@@ -103,6 +105,10 @@ export interface ScanCursorState {
   nextOffset: number;
   pageIndex: number;
   knownTotal: number | null;
+  paginationResumability?: 'url_checkpoint' | 'ephemeral_dom' | 'none';
+  nextPageUrl?: string | null;
+  visitedPageUrls?: string[];
+  seenPageSignatures?: string[];
 }
 
 export interface ScanSessionRecord {
@@ -149,4 +155,15 @@ export interface ScanSessionRecord {
   remainingQueueCount?: number;
   rejectionCounters?: Record<string, Record<string, number>>;
   lastCheckpointAt?: string | null;
+  reclaimedLeaseCount?: number;
+  rawObservationsCount?: number;
+  uniqueListingUrlsCount?: number;
+  detailTasksScheduledCount?: number;
+  detailRequestsAttemptedCount?: number;
+  detailHttpSuccessCount?: number;
+  detailPermanentlyUnavailableCount?: number;
+  detailTemporarilyFailedCount?: number;
+  detailAccessLimitedCount?: number;
+  detailRequestRejectedCount?: number;
+  detailParserFailedCount?: number;
 }

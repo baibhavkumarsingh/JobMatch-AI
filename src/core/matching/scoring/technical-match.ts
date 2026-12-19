@@ -7,7 +7,6 @@ import type {
 import {
   buildCandidateProjectBm25Index,
   scoreProjectsWithBm25,
-  tokenizeForBm25,
   type ProjectBm25Index,
 } from './bm25';
 import {
@@ -52,13 +51,11 @@ export function computeTechnicalMatch(
     ...skillRequirements.map((s) => s.normalizedValue ?? s.originalText),
   ].join(' ');
 
-  const queryTokens = tokenizeForBm25(bm25QueryText);
-
-  if (skillRequirements.length === 0 && queryTokens.length < 3) {
+  if (skillRequirements.length === 0) {
     return {
       status: 'insufficient_data',
       insufficientDataReason:
-        'Job description does not contain enough extractable technical skills or technical responsibilities to compute a reliable match score.',
+        'Job description does not contain enough extractable technical skill requirements to compute a reliable match score.',
       score: null,
       sReq: null,
       sPref: null,
@@ -89,15 +86,13 @@ export function computeTechnicalMatch(
     return { weightSum, matchedCount };
   };
 
-  // Treat uncertain-classification skill requirements as fallback required skills ONLY if no explicit requiredSkills exist
-  const effectiveRequired =
-    requiredSkills.length > 0 ? requiredSkills : uncertainSkills;
-  const reqEval = evalSkillGroup(effectiveRequired);
+  // Never promote uncertain skills to verified required skills automatically.
+  const reqEval = evalSkillGroup(requiredSkills);
   const prefEval = evalSkillGroup(preferredSkills);
 
-  if (requiredSkills.length > 0 && uncertainSkills.length > 0) {
+  if (uncertainSkills.length > 0) {
     const alreadyClassified = new Set(
-      [...effectiveRequired, ...preferredSkills].map((r) =>
+      [...requiredSkills, ...preferredSkills].map((r) =>
         (r.normalizedValue ?? r.originalText).toLowerCase(),
       ),
     );
@@ -109,11 +104,11 @@ export function computeTechnicalMatch(
     }
   }
 
-  if (effectiveRequired.length === 0 && preferredSkills.length === 0 && queryTokens.length < 3) {
+  if (requiredSkills.length === 0 && preferredSkills.length === 0) {
     return {
       status: 'insufficient_data',
       insufficientDataReason:
-        'No technical skill requirements or substantive technical responsibilities were extracted.',
+        'Only unverified/uncertain skill mentions were found without clear required or preferred technical qualification context.',
       score: null,
       sReq: null,
       sPref: null,
@@ -129,8 +124,8 @@ export function computeTechnicalMatch(
   }
 
   const sReq =
-    effectiveRequired.length > 0
-      ? (reqEval.weightSum / effectiveRequired.length) * 100
+    requiredSkills.length > 0
+      ? (reqEval.weightSum / requiredSkills.length) * 100
       : 0;
 
   const hasPreferred = preferredSkills.length > 0;
@@ -139,7 +134,9 @@ export function computeTechnicalMatch(
     : 50;
 
   const bm25 = scoreProjectsWithBm25(context.projectBm25Index, bm25QueryText);
-  const projectScore = bm25.normalizedScore;
+  // BM25 project similarity alone must not inflate a role when zero required/preferred skills matched.
+  const hasAnySkillMatch = reqEval.matchedCount > 0 || prefEval.matchedCount > 0;
+  const projectScore = hasAnySkillMatch ? bm25.normalizedScore : Math.min(bm25.normalizedScore, 15);
 
   let rawFinal: number;
   if (hasPreferred) {
@@ -163,7 +160,7 @@ export function computeTechnicalMatch(
     projectScore,
     bm25Raw: bm25.rawScore,
     matchedRequiredCount: reqEval.matchedCount,
-    requiredCount: effectiveRequired.length,
+    requiredCount: requiredSkills.length,
     matchedPreferredCount: prefEval.matchedCount,
     preferredCount: preferredSkills.length,
     requirementExplanations: explanations,

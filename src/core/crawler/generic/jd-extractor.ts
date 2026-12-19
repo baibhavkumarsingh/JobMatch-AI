@@ -1,3 +1,6 @@
+import {
+  extractStructuredExperience,
+} from '../../matching/extraction/experience-intelligence';
 import { extractCanonicalSkillsFromText } from '../../matching/taxonomy/normalizer';
 import { TAXONOMY_BY_CANONICAL } from '../../matching/taxonomy/skills';
 import type { JobDescriptionInput } from '../../matching/types/matching';
@@ -35,9 +38,12 @@ function makeField<T>(
   return { value, provenance, confidence, explicit, needsReview };
 }
 
+const CHROME_LINE_REGEX =
+  /^(skip\s+to\s+(?:main\s+)?content|accept\s+(?:all\s+)?cookies?|manage\s+cookies?|cookie\s+(?:settings|preferences|policy)|sign\s+in|log\s+in|create\s+account|privacy\s+policy|terms\s+of\s+(?:use|service))$/i;
+
 /**
  * Sanitizes untrusted HTML using DOMParser (or regex fallback if DOMParser unavailable)
- * and strips scripts/styles/boilerplate nodes without ever mounting HTML into the UI.
+ * and strips scripts/styles/boilerplate chrome nodes without ever mounting HTML into the UI.
  */
 export function sanitizeJobHtmlToLines(rawHtml: string | null | undefined): string[] {
   if (!rawHtml || !rawHtml.trim()) {
@@ -50,6 +56,29 @@ export function sanitizeJobHtmlToLines(rawHtml: string | null | undefined): stri
     for (const el of Array.from(doc.querySelectorAll('script, style, noscript, iframe, svg'))) {
       el.remove();
     }
+
+    // Remove navigation, header, footer, and cookie banners only when main job body remains intact
+    const chromeNodes = Array.from(
+      doc.querySelectorAll(
+        'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], [class*="cookie" i], [id*="cookie" i]',
+      ),
+    );
+    if (chromeNodes.length > 0) {
+      const clone = doc.body.cloneNode(true) as HTMLElement;
+      for (const node of Array.from(
+        clone.querySelectorAll(
+          'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], [class*="cookie" i], [id*="cookie" i]',
+        ),
+      )) {
+        node.remove();
+      }
+      if ((clone.textContent ?? '').replace(/\s+/g, ' ').trim().length >= 40) {
+        for (const node of chromeNodes) {
+          node.remove();
+        }
+      }
+    }
+
     const blocks = Array.from(
       doc.body.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, tr'),
     );
@@ -58,7 +87,7 @@ export function sanitizeJobHtmlToLines(rawHtml: string | null | undefined): stri
       const out: string[] = [];
       for (const block of blocks) {
         const text = (block.textContent ?? '').replace(/\s+/g, ' ').trim();
-        if (text && !seen.has(text)) {
+        if (text && !CHROME_LINE_REGEX.test(text) && !seen.has(text)) {
           seen.add(text);
           out.push(text);
         }
@@ -70,7 +99,7 @@ export function sanitizeJobHtmlToLines(rawHtml: string | null | undefined): stri
     return fallbackText
       .split(/\r?\n/)
       .map((l) => l.replace(/\s+/g, ' ').trim())
-      .filter(Boolean);
+      .filter((l) => Boolean(l) && !CHROME_LINE_REGEX.test(l));
   }
 
   const plain = stripHtmlToPlainText(rawHtml);
@@ -78,7 +107,7 @@ export function sanitizeJobHtmlToLines(rawHtml: string | null | undefined): stri
     ? plain
         .split(/\r?\n/)
         .map((l) => l.trim())
-        .filter(Boolean)
+        .filter((l) => Boolean(l) && !CHROME_LINE_REGEX.test(l))
     : [];
 }
 
@@ -246,18 +275,40 @@ export function extractStructuredJobDetails(
     }
   }
 
-  // Extract explicit experience requirement (NEVER inferred from job title!)
-  const expText =
-    ld?.experienceRequirements ??
-    lines.find(
-      (l) =>
-        classifyDetailHeading(l) !== 'company_about' &&
-        /\b((?:work\s+)?experience\s*(?:of|:|-)?\s*\d+(?:\.\d+)?(?:\s*(?:years?|yrs?))?\s*(?:(?:-|–|—|to)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?)|\+?\s*(?:years?|yrs?))|\d+(?:\.\d+)?\s*(?:years?|yrs?)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?)|\d+(?:\.\d+)?\s*(?:\+|(?:-|–|—|to)\s*\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of|[a-z-]+)){0,4}\s+experience|fresher|fresh\s+graduate|entry[\s-]level)\b/i.test(
-          l,
-        ),
-    ) ??
-    null;
-  const expBounds = expText ? parseExperienceBounds(expText) : null;
+  // Extract structured experience intelligence (NEVER inferred from job title!)
+  const companyAboutLineSet = new Set<string>();
+  let expSectionScan: DetailSection = 'general';
+  for (const l of lines) {
+    const h = classifyDetailHeading(l);
+    if (h) {
+      expSectionScan = h;
+      continue;
+    }
+    if (expSectionScan === 'company_about') {
+      companyAboutLineSet.add(l);
+    }
+  }
+  const experienceIntelligence = extractStructuredExperience(
+    lines,
+    ld?.experienceRequirements,
+    { isSectionIgnored: (l) => companyAboutLineSet.has(l) },
+  );
+  const expText = experienceIntelligence.displayText;
+  const resolvedMinYears = experienceIntelligence.overallMinYears;
+  const resolvedMaxYears = experienceIntelligence.overallMaxYears;
+  const expBounds =
+    expText !== null
+      ? {
+          minYears: resolvedMinYears,
+          maxYears: resolvedMaxYears,
+          ambiguous:
+            resolvedMinYears === null &&
+            !experienceIntelligence.acceptsFresherOrGraduate &&
+            experienceIntelligence.skillSpecificExperience.length === 0 &&
+            experienceIntelligence.relevantDomainExperience === null &&
+            experienceIntelligence.classification !== 'preferred',
+        }
+      : null;
 
   const eduLine =
     ld?.educationRequirements ??
@@ -436,6 +487,7 @@ export function extractStructuredJobDetails(
     applicationDeadline: ld?.validThrough
       ? makeField(ld.validThrough, 'JSON-LD validThrough', 'high', true)
       : emptyField(),
+    experienceIntelligence,
   };
 }
 

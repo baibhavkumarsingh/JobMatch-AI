@@ -6,6 +6,7 @@ import {
   verifyAndRecoverPortalTab,
 } from './crawl-alarm-coordinator';
 import {
+  claimCrawlTaskById,
   claimCrawlTasksBatch,
   completeLeasedTask,
   enqueueCrawlTasks,
@@ -365,6 +366,7 @@ export class ScanOrchestrator {
         queueDeps: {
           enqueueTasks: (tasks) => enqueueCrawlTasks(tasks),
           claimBatch: (opts) => claimCrawlTasksBatch(opts),
+          claimTaskById: (opts) => claimCrawlTaskById(opts),
           completeTask: (opts) => completeLeasedTask(opts),
           getQueueCounts: (id) => getQueueCountsForScan(id),
           recordRejectionSample: (rec) => recordRejectionSample(rec),

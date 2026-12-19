@@ -1,4 +1,8 @@
-import { fetchWithRateLimit, type RateLimiterConfig } from '../safety/rate-limiter';
+import {
+  fetchWithRateLimit,
+  type PerOriginRateLimiter,
+  type RateLimiterConfig,
+} from '../safety/rate-limiter';
 import { evaluateHttpStopCondition, PortalBlockedError } from '../safety/stop-conditions';
 import type { FetchLike } from '../types/adapter';
 
@@ -8,6 +12,8 @@ export async function fetchJsonWithSafety<T>(
   options?: {
     init?: RequestInit;
     rateConfig?: Partial<RateLimiterConfig>;
+    rateLimiter?: PerOriginRateLimiter;
+    signal?: AbortSignal;
   },
 ): Promise<T> {
   const response = await fetchWithRateLimit({
@@ -15,6 +21,8 @@ export async function fetchJsonWithSafety<T>(
     url,
     init: options?.init,
     config: options?.rateConfig,
+    rateLimiter: options?.rateLimiter,
+    signal: options?.signal,
   });
 
   if (!response.ok) {
